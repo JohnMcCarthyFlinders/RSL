@@ -242,7 +242,8 @@ def build_palaeo_group():
          ("Vertical exaggeration", "NodeSocketFloat", 20.0),
          ("Position", "NodeSocketVector", None),
          ("Planet radius m", "NodeSocketFloat", R_EARTH_M),
-         ("Planet radius BU", "NodeSocketFloat", R_BU)],
+         ("Planet radius BU", "NodeSocketFloat", R_BU),
+         ("Flat sea", "NodeSocketFloat", 0.0)],
         [("Height above sea m", "NodeSocketFloat", None),
          ("Water depth m", "NodeSocketFloat", None),
          ("Land", "NodeSocketFloat", None),
@@ -259,8 +260,9 @@ def build_palaeo_group():
     dirn = b.vmath("NORMALIZE", P)
     _, _, dz = b.sep(dirn)
     b.t.links.new(b.math("DEGREES", b.math("ARCSINE", dz)), go.inputs["Latitude deg"])
-    # surface = land surface or sea surface, whichever is higher
-    top_m = b.mx(zc, S)
+    # The solid surface is the real land and seafloor relief.  With "Flat sea"
+    # = 1 it is instead clamped to the sea surface (the old colour-only look).
+    top_m = b.mad(gi.outputs["Flat sea"], b.sub(b.mx(zc, S), zc), zc)
     r_target = b.mul(gi.outputs["Planet radius BU"],
                      b.add(1.0, b.div(b.mul(top_m, gi.outputs["Vertical exaggeration"]),
                                       gi.outputs["Planet radius m"])))
@@ -318,7 +320,8 @@ def build_surface_shading_group():
          ("Latitude deg", "NodeSocketFloat", 0.0),
          ("Water attenuation per m", "NodeSocketFloat", 0.012),
          ("Coast band m", "NodeSocketFloat", 4.0),
-         ("Snowline at equator m", "NodeSocketFloat", 4800.0)],
+         ("Snowline at equator m", "NodeSocketFloat", 4800.0),
+         ("Flat sea", "NodeSocketFloat", 0.0)],
         [("Color", "NodeSocketColor", None), ("Roughness", "NodeSocketFloat", None),
          ("Land", "NodeSocketFloat", None)])
     b = NB(g)
@@ -328,6 +331,11 @@ def build_surface_shading_group():
     # ocean: shallow shelf colour fades to deep blue with exp(-k * depth)
     trans = b.math("EXPONENT", b.mul(b.mul(depth, gi.outputs["Water attenuation per m"]), -1.0))
     water = b.mixc(trans, (0.005, 0.018, 0.06), (0.03, 0.32, 0.36))
+    # seabed seen through the water shell: shelf sands grading to deep-sea mud
+    seabed = b.mixc(b.maprange(depth, 0.0, 150.0, 0.0, 1.0, smooth=True),
+                    (0.58, 0.53, 0.40), (0.36, 0.34, 0.29))
+    seabed = b.mixc(b.maprange(depth, 500.0, 4000.0, 0.0, 1.0, smooth=True), seabed, (0.20, 0.20, 0.19))
+    water = b.mixc(gi.outputs["Flat sea"], seabed, water)
     # land: hypsometric in metres above the contemporary sea
     low = (0.13, 0.20, 0.07)
     mid = (0.30, 0.27, 0.13)
@@ -344,11 +352,106 @@ def build_surface_shading_group():
     land = b.mixc(snow, land, (0.85, 0.87, 0.9))
     is_land = b.math("GREATER_THAN", h, 0.0)
     col = b.mixc(is_land, water, land)
-    rough = b.add(0.3, b.mul(is_land, 0.6))
+    rough = b.add(0.3, b.mul(b.mx(is_land, b.sub(1.0, gi.outputs["Flat sea"])), 0.6))
     b.t.links.new(col, go.inputs["Color"])
     b.t.links.new(rough, go.inputs["Roughness"])
     b.t.links.new(is_land, go.inputs["Land"])
     return g
+
+
+def build_water_group():
+    """
+    PL Water: the sea surface shell.  Light reaching the seafloor and coming
+    back up is attenuated per colour channel by exp(-2 k d), with d the TRUE
+    water depth in metres (from GEBCO, GIA and sea level, not the exaggerated
+    geometry), so shelf colours stay physical at any vertical exaggeration.
+    What is not transmitted is replaced by the colour of the water body.
+    Opacity 0 = as clear as the absorption allows, 1 = opaque ocean.
+    """
+    g, gi, go = new_group(
+        "PL Water",
+        [("Water depth m", "NodeSocketFloat", 0.0),
+         ("Absorption red per m", "NodeSocketFloat", 0.30),
+         ("Absorption green per m", "NodeSocketFloat", 0.05),
+         ("Absorption blue per m", "NodeSocketFloat", 0.02),
+         ("Opacity", "NodeSocketFloat", 0.0),
+         ("Deep water colour", "NodeSocketColor", (0.004, 0.022, 0.055, 1.0)),
+         ("Surface roughness", "NodeSocketFloat", 0.06)],
+        [("Shader", "NodeSocketShader", None), ("Transmittance", "NodeSocketFloat", None)])
+    b = NB(g)
+    d2 = b.mul(gi.outputs["Water depth m"], -2.0)
+    keep = b.sub(1.0, gi.outputs["Opacity"])
+    T = [b.mul(b.math("EXPONENT", b.mul(d2, gi.outputs[f"Absorption {c} per m"])), keep)
+         for c in ("red", "green", "blue")]
+    Tcol = b.node("ShaderNodeCombineColor")
+    for sock, v in zip(Tcol.inputs, T):
+        b.feed(sock, v)
+    Tavg = b.div(b.add(b.add(T[0], T[1]), T[2]), 3.0)
+    transp = b.node("ShaderNodeBsdfTransparent")
+    b.feed(transp.inputs["Color"], Tcol.outputs[0])
+    body = b.node("ShaderNodeBsdfDiffuse")
+    inv = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+    inv.inputs["Factor"].default_value = 1.0
+    b.feed(inv.inputs[6], gi.outputs["Deep water colour"])
+    one_minus = b.node("ShaderNodeCombineColor")
+    for sock, v in zip(one_minus.inputs, T):
+        b.feed(sock, b.sub(1.0, v))
+    b.feed(inv.inputs[7], one_minus.outputs[0])
+    b.feed(body.inputs["Color"], inv.outputs[2])
+    under = b.node("ShaderNodeAddShader")
+    b.feed(under.inputs[0], transp.outputs[0])
+    b.feed(under.inputs[1], body.outputs[0])
+    gloss = b.node("ShaderNodeBsdfGlossy")
+    b.feed(gloss.inputs["Roughness"], gi.outputs["Surface roughness"])
+    fres = b.node("ShaderNodeFresnel")
+    fres.inputs["IOR"].default_value = 1.333
+    mix = b.node("ShaderNodeMixShader")
+    b.feed(mix.inputs[0], fres.outputs[0])
+    b.feed(mix.inputs[1], under.outputs[0])
+    b.feed(mix.inputs[2], gloss.outputs[0])
+    b.t.links.new(mix.outputs[0], go.inputs["Shader"])
+    b.t.links.new(Tavg, go.inputs["Transmittance"])
+    return g
+
+
+def build_ocean_material():
+    build_water_group()
+    mat = bpy.data.materials.get("PL_Ocean") or bpy.data.materials.new("PL_Ocean")
+    mat.use_nodes = True
+    t = mat.node_tree
+    t.nodes.clear()
+    b = NB(t)
+    P = b.node("ShaderNodeTexCoord").outputs["Object"]
+    elev = b.node("ShaderNodeGroup", label="Elevation (GEBCO, m)")
+    elev.node_tree = bpy.data.node_groups["PL Elevation"]
+    b.feed(elev.inputs["Direction"], P)
+    b.feed(elev.inputs["Band"], b.attr("pl_seam_band_texels"))
+    S = b.attr("pl_sea_level_m")
+    zc = b.add(elev.outputs["Value"], b.attr("pl_gia_uniform_m"))
+    depth = b.mx(b.sub(S, zc), 0.0)
+    water = b.node("ShaderNodeGroup", label="Water")
+    water.node_tree = bpy.data.node_groups["PL Water"]
+    b.feed(water.inputs["Water depth m"], depth)
+    for c in ("red", "green", "blue"):
+        b.feed(water.inputs[f"Absorption {c} per m"], b.attr(f"pl_water_k_{c}"))
+    b.feed(water.inputs["Opacity"], b.attr("pl_water_opacity"))
+    # displacement: the shell sits exactly at the sea level of the time
+    pal = b.node("ShaderNodeGroup", label="Sea surface radius")
+    pal.node_tree = bpy.data.node_groups["PL Palaeo Surface"]
+    pal.inputs["Elevation m"].default_value = -1.0e5
+    pal.inputs["Flat sea"].default_value = 1.0
+    b.feed(pal.inputs["Sea level m"], S)
+    b.feed(pal.inputs["Vertical exaggeration"], b.attr("pl_vertical_exaggeration"))
+    b.feed(pal.inputs["Position"], P)
+    out = b.node("ShaderNodeOutputMaterial")
+    b.feed(out.inputs["Surface"], water.outputs["Shader"])
+    vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
+    b.feed(vd.inputs["Vector"], pal.outputs["Displacement"])
+    vd.inputs["Midlevel"].default_value = 0.0
+    vd.inputs["Scale"].default_value = 1.0      # Blender's default is 0.01
+    b.feed(out.inputs["Displacement"], vd.outputs["Displacement"])
+    mat.displacement_method = "DISPLACEMENT"
+    return mat
 
 
 # ----------------------------------------------------------------------------
@@ -442,7 +545,7 @@ def make_cube_sphere(name, subdiv, radius):
 # ----------------------------------------------------------------------------
 
 
-def build_material(elev_img, elev_meta):
+def build_material(elev_img, elev_meta, seabed_ao=False):
     build_eac_group()
     build_palaeo_group()
     build_surface_shading_group()
@@ -468,6 +571,8 @@ def build_material(elev_img, elev_meta):
     b.feed(pal.inputs["Sea level m"], b.attr("pl_sea_level_m"))
     b.feed(pal.inputs["Vertical exaggeration"], b.attr("pl_vertical_exaggeration"))
     b.feed(pal.inputs["Position"], P)
+    flat = b.attr("pl_flat_sea")
+    b.feed(pal.inputs["Flat sea"], flat)
 
     col = b.node("ShaderNodeGroup", label="Surface colour")
     col.node_tree = bpy.data.node_groups["PL Surface Colour"]
@@ -477,9 +582,23 @@ def build_material(elev_img, elev_meta):
     b.feed(col.inputs["Water attenuation per m"], b.attr("pl_water_attenuation"))
     b.feed(col.inputs["Coast band m"], b.attr("pl_coast_band_m"))
     b.feed(col.inputs["Snowline at equator m"], b.attr("pl_snowline_equator_m"))
+    b.feed(col.inputs["Flat sea"], flat)
 
+    base = col.outputs["Color"]
+    if seabed_ao:
+        # Optional occlusion on the seafloor (after John's flat-plane set-up):
+        # hollows and channels darken, which reads well through shallow water.
+        # The search distance is entered in true metres and converted to the
+        # exaggerated scene, so the effect does not change with exaggeration.
+        dist_bu = b.mul(b.mul(b.attr("pl_seabed_ao_distance_m"), b.attr("pl_vertical_exaggeration")),
+                        R_BU / R_EARTH_M)
+        ao = b.node("ShaderNodeAmbientOcclusion", label="Seabed occlusion", samples=16, only_local=True)
+        b.feed(ao.inputs["Distance"], dist_bu)
+        under = b.math("LESS_THAN", pal.outputs["Height above sea m"], 0.0)
+        k = b.mul(b.mul(under, b.attr("pl_seabed_ao_strength")), b.sub(1.0, ao.outputs["AO"]))
+        base = b.mixc(k, base, (0.0, 0.0, 0.0))
     bsdf = b.node("ShaderNodeBsdfPrincipled")
-    b.feed(bsdf.inputs["Base Color"], col.outputs["Color"])
+    b.feed(bsdf.inputs["Base Color"], base)
     b.feed(bsdf.inputs["Roughness"], col.outputs["Roughness"])
     out = b.node("ShaderNodeOutputMaterial")
     b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
@@ -513,6 +632,13 @@ SCENE_PROPS = {
     "pl_water_attenuation": (0.012, 0.0, 1.0, "Water colour attenuation (1/m)"),
     "pl_coast_band_m": (4.0, 0.0, 50.0, "Height above sea shaded as coast (m)"),
     "pl_snowline_equator_m": (4800.0, 0.0, 8000.0, "Snowline at the equator (m above sea)"),
+    "pl_water_opacity": (0.0, 0.0, 1.0, "Sea shell: 0 = clear (seafloor visible), 1 = opaque ocean"),
+    "pl_water_k_red": (0.30, 0.0, 5.0, "Water absorption, red (1/m, true depth)"),
+    "pl_water_k_green": (0.05, 0.0, 5.0, "Water absorption, green (1/m, true depth)"),
+    "pl_water_k_blue": (0.02, 0.0, 5.0, "Water absorption, blue (1/m, true depth)"),
+    "pl_seabed_ao_strength": (0.6, 0.0, 1.0, "Seafloor occlusion strength (needs --seabed-ao)"),
+    "pl_seabed_ao_distance_m": (30.0, 0.0, 5000.0, "Seafloor occlusion search height (true m)"),
+    "pl_flat_sea": (0.0, 0.0, 1.0, "1 = flatten the seafloor to the sea surface and colour by depth (no water shell needed)"),
 }
 
 
@@ -704,6 +830,11 @@ def main(argv):
     ap.add_argument("--texture-cache", action="store_true", help="enable Cycles texture cache (.tx)")
     ap.add_argument("--sea-level", type=float, default=None, help="fixed sea level (m) when no curve")
     ap.add_argument("--seam-band", type=float, default=None, help="cube-edge cross-fade (texels)")
+    ap.add_argument("--no-ocean", action="store_true",
+                    help="no water shell: flatten the sea and colour it by depth instead")
+    ap.add_argument("--seabed-ao", action="store_true",
+                    help="add ambient occlusion to the seafloor (costs render time)")
+    ap.add_argument("--water-opacity", type=float, default=None)
     ap.add_argument("--fresh", action="store_true", help="start from an empty scene")
     ap.add_argument("--out", default=None, help="save .blend here")
     ap.add_argument("--render", default=None, help="render the current frame to this image")
@@ -730,7 +861,7 @@ def main(argv):
     if old:
         bpy.data.objects.remove(old)
     globe = make_cube_sphere("PL_Globe", a.subdiv, R_BU)
-    mat = build_material(elev_img, elev_meta)
+    mat = build_material(elev_img, elev_meta, a.seabed_ao)
     globe.data.materials.append(mat)
     # worst-case |displacement|: facet sagitta + exaggerated relief, in BU
     sag = R_BU * (1 - math.cos(math.pi / 4 / a.subdiv))
@@ -743,6 +874,24 @@ def main(argv):
     mod.adaptive_space = "PIXEL"
     mod.adaptive_pixel_size = a.dicing_px
 
+    # sea-surface shell at the sea level of the time
+    old = bpy.data.objects.get("PL_Ocean")
+    if old:
+        bpy.data.objects.remove(old)
+    if not a.no_ocean:
+        ocean = make_cube_sphere("PL_Ocean", a.subdiv, R_BU)
+        omat = build_ocean_material()
+        ocean.data.materials.append(omat)
+        omat.max_vertex_displacement = sag + R_BU * 250.0 * max(a.ve, 1.0) / R_EARTH_M
+        om = ocean.modifiers.new("PL_Adaptive", "SUBSURF")
+        om.subdivision_type = "SIMPLE"
+        om.levels = om.render_levels = 1
+        om.use_adaptive_subdivision = True
+        om.adaptive_space = "PIXEL"
+        om.adaptive_pixel_size = max(4.0, a.dicing_px)   # a smooth sphere needs less dicing
+    else:
+        scene["pl_flat_sea"] = 1.0
+
     setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, a.sun[0], a.sun[1], a.lens)
     configure_render(scene, a.device, a.samples, a.res, a.dicing_px, a.texture_cache)
     if a.seam_band is not None:
@@ -751,6 +900,8 @@ def main(argv):
         bake_curve(scene, a.curve, a.frames_per_kyr)
     elif a.sea_level is not None:
         scene["pl_sea_level_m"] = a.sea_level
+    if a.water_opacity is not None:
+        scene["pl_water_opacity"] = a.water_opacity
     txt = bpy.data.texts.get("pl_switch_lod.py") or bpy.data.texts.new("pl_switch_lod.py")
     txt.from_string(LOD_SWITCH_TEXT)
 

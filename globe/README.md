@@ -111,9 +111,23 @@ examples. Put the outputs on the internal NVMe (C: or D:), not on E:.
 | `pl_vertical_exaggeration` | × | 20 | displacement only; shading is computed at true scale |
 | `pl_seam_band_texels` | texels | 8 | cube-edge cross-fade; keep ≤ gutter − 3 |
 | `pl_gia_uniform_m` | m | 0 | placeholder until GIA rasters (stage 3) |
-| `pl_water_attenuation` | 1/m | 0.012 | water colour by depth |
+| `pl_water_opacity` | 0–1 | 0 | water shell: 0 = as clear as the absorption allows, 1 = opaque ocean |
+| `pl_water_k_red` / `_green` / `_blue` | 1/m | 0.30 / 0.05 / 0.02 | absorption by true depth (clear tropical water); lower = clearer |
+| `pl_flat_sea` | 0/1 | 0 | 1 = old look: seafloor flattened to the sea surface and coloured by depth |
+| `pl_water_attenuation` | 1/m | 0.012 | depth colour used only when `pl_flat_sea` = 1 |
+| `pl_seabed_ao_strength` | 0–1 | 0.6 | seafloor occlusion (build with `--seabed-ao`) |
+| `pl_seabed_ao_distance_m` | m | 30 | occlusion search height, true metres |
 | `pl_coast_band_m` | m | 4 | height above sea shaded as coast |
 | `pl_snowline_equator_m` | m | 4,800 | placeholder snow rule (stage 4 replaces it) |
+
+**Land and seafloor are both real geometry.** The globe surface is displaced
+to the GEBCO height everywhere, above and below water. A second object,
+`PL_Ocean`, is a see-through shell placed exactly at the sea level of the
+time. Light through it is absorbed per colour by exp(−2kd), where d is the
+true depth in metres from the same elevation lookup, so shelf colours don't
+change with vertical exaggeration. The shell meets the terrain exactly
+where height above sea = 0, so the geometric coastline and the shaded
+coastline agree.
 
 The shader writes AOVs `pl_height_above_sea_m`, `pl_land` and
 `pl_elevation_m` for compositing and checks.

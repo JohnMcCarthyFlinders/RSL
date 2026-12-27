@@ -5,3 +5,7 @@ __pycache__/
 *.tif
 *.nc
 data/sediment/*.asc
+*.npy
+*.exr
+blender_tx/
+*.blend1

@@ -41,6 +41,14 @@ Measured on the test data (`pipeline/check_seams.py`, `tests/test_shader_vs_nump
 | jump across interior tile edges | gutters identical to neighbours, 0 m |
 | Blender shader vs NumPy reference, at a cube corner, both poles, the antimeridian, a tile edge | median 1–10 mm, max 0.65 m (ray-hit jitter on a 7.6 m/pixel slope) |
 
+Full-resolution check: a synthetic 86,400 × 43,200 grid gave a 15″ L0 set
+(24 tiles, 120 MB each as compressed half-float EXR) in about 2 minutes per
+tile per core, with about 1.7 GB of RAM per worker. Blender 5.2.6 rendered it
+with the texture cache on (it wrote 3.4 GB of .tx files on first use). A
+render with the cross-fade off and one with it on differ only along the three
+cube edges meeting at the corner in South Australia, which is the seam the
+cross-fade removes.
+
 ## Folder layout
 
 ```
@@ -113,14 +121,32 @@ The shader writes AOVs `pl_height_above_sea_m`, `pl_land` and
 ## Roadmap
 
 1. **Seamless foundation** (this folder). Done here on test data. Next: run on GEBCO 2026.
-2. **Terrain layers on the same cube**: true-scale slope and aspect, the
-   GEBCO TID source mask, present ice thickness (GEBCO ice-surface minus
-   sub-ice), and a signed distance-to-coast stack indexed by sea level.
-3. **GIA**: ICE-6G_C 0–26 ka and PaleoMIST 26–80 ka as anomaly rasters,
-   with all time steps packed one per UDIM tile so the shader blends two
-   steps per pixel with no image-sequence tricks.
+2. **Terrain layers on the same cube**, built by the same tile builder so
+   they inherit the seam handling:
+   * true-scale slope, aspect and curvature (from L0, using the gutters for
+     neighbours, never from exaggerated normals);
+   * the GEBCO TID grid (`--kernel nearest`) to flag gravity-interpolated seabed;
+   * present ice thickness = GEBCO ice-surface minus sub-ice
+     (`gebco_source.py difference`). Palaeo ice is then this 15″ field plus the
+     GIA model's change in thickness, rather than a blocky 1° model surface;
+   * **distance to the coast**. A shader cannot measure distance, and the
+     coast moves with sea level, so the pipeline precomputes a signed
+     geodesic distance to the shoreline (positive inland, negative offshore)
+     for sea levels from +10 to −140 m in 5 m steps, at 1′. The shader reads
+     the two levels either side of the local sea level and blends them. This
+     drives coastal vegetation and moisture, beaches, surf, shelf water
+     colour and lagoon/estuary effects.
+3. **GIA**: ICE-6G_C 0–26 ka and PaleoMIST 26–80 ka as signed anomaly
+   rasters. Each time step's six faces go into one atlas image, one UDIM
+   tile per step (101 steps fit easily), so the shader picks and blends the
+   two steps around `pl_time_ka` per pixel. No image-sequence frame tricks
+   and nothing to re-key when the curve changes. The same packing serves
+   climate fields and the coast-distance stack.
 4. **Climate-driven and regional shaders**: Beyer et al. 2020 temperature
-   and precipitation with lapse-rate downscaling, biome rules, coastal
-   proximity effects, and region masks that switch shader presets.
+   and precipitation (0.5°, 500-yr steps) with lapse-rate downscaling to the
+   15″ surface, biome weights from climate, slope and distance to the coast,
+   snowline and treeline from temperature. Regions get a mask layer (painted
+   or rasterised from polygons) that switches or blends parameter presets,
+   for example monsoon Sahul versus glacial Beringia.
 5. **Rivers and palaeochannels, ocean, clouds, atmosphere, flat-map and
    regional scenes.**

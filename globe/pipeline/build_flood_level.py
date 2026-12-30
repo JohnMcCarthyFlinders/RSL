@@ -89,7 +89,7 @@ def label_wrapped(mask):
 
 
 def build(src_path, out_path, factor=4, hi=20, seed_depth=-1000, pad=256,
-          lakes_out=None, lake_min_km2=500.0):
+          lakes_out=None, lake_min_km2=20.0):
     """
     F = the lowest water level at which the cell is joined to the ocean seed,
     computed exactly (not in steps) as a morphological reconstruction by
@@ -130,6 +130,7 @@ def build(src_path, out_path, factor=4, hi=20, seed_depth=-1000, pad=256,
     closed = F > zf + 0.5
     out = np.where(closed, np.round(F), ALWAYS).astype(np.int16)
     out[closed & (F > hi)] = hi + 1
+    out = grow_onto_rim(out, zf)[0].astype(np.int16)
     np.save(out_path, out)
     n_closed = int(closed.sum())
     meta = {
@@ -147,6 +148,25 @@ def build(src_path, out_path, factor=4, hi=20, seed_depth=-1000, pad=256,
     if lakes_out:
         possible_lakes(F, zf, closed, lakes_out, lake_min_km2)
     return out
+
+
+def grow_onto_rim(out, z, extra=None, steps=3):
+    """
+    Copy each basin's spill level a few cells outwards onto its rim, but only
+    onto ground at or above that level.  There it changes nothing (that
+    ground is never below the water), but texture interpolation no longer
+    blends the basin value with ALWAYS inside the basin, so the shader's
+    shoreline follows the full-resolution elevation contour instead of the
+    layer's cell grid (which showed as scalloped edges).
+    """
+    out = out.astype(np.float32)
+    for _ in range(steps):
+        grown = ndimage.maximum_filter(out, size=3, mode="wrap")
+        add = (out == ALWAYS) & (grown > ALWAYS) & (z >= grown)
+        if extra is not None:
+            extra = np.where(add, ndimage.maximum_filter(extra, size=3, mode="wrap"), extra)
+        out = np.where(add, grown, out)
+    return out, extra
 
 
 def possible_lakes(F, z, closed, path, min_km2, lowest_m=-200.0):
@@ -169,8 +189,21 @@ def possible_lakes(F, z, closed, path, min_km2, lowest_m=-200.0):
     area[0] = 0
     keep = area >= min_km2
     mask = keep[lab]
-    out = np.where(mask, np.round(F), ALWAYS).astype(np.int16)
+    out = np.where(mask, np.round(F), ALWAYS).astype(np.float32)
+    la = np.where(mask, np.log10(np.maximum(area[lab], 1.0)), 0.0).astype(np.float32)
+    # Carry each basin's values a few cells out onto its rim (only onto
+    # ground at or above the spill level).  The shader then finds the
+    # shoreline from the full-resolution elevation (z < spill level), not
+    # from where the interpolated layer happens to change, so the edge
+    # follows the real contour instead of the layer's cell grid.
+    out, la = grow_onto_rim(out, z, la)
+    out = out.astype(np.int16)
     np.save(path, out)
+    # basin size, so the minimum size can also be chosen in Blender
+    # (pl_lake_min_km2): log10(km2) inside kept basins, 0 elsewhere
+    area_path = path[:-4] + "_area.npy" if path.endswith(".npy") else path + "_area.npy"
+    np.save(area_path, la)
+    del la
     big = np.sort(area[1:])[::-1]
     print(f"possible lakes: {n:,} closed basins on today's seafloor with spill levels above {lowest_m:g} m; "
           f"{int(keep[1:].sum()):,} are at least {min_km2:g} km2 (kept)")
@@ -179,7 +212,7 @@ def possible_lakes(F, z, closed, path, min_km2, lowest_m=-200.0):
     json.dump({"what": "spill level (m) of closed basins on today's seafloor, >= min_km2; "
                        f"{ALWAYS} elsewhere", "min_km2": min_km2, "kept_basins": int(keep[1:].sum()),
                "cells_per_degree": W / 360.0}, open(path + ".json", "w"), indent=2)
-    print(f"wrote {path}")
+    print(f"wrote {path} and {area_path}")
 
 
 def main(argv=None):
@@ -190,8 +223,9 @@ def main(argv=None):
     ap.add_argument("--max", type=int, default=20, help="highest sea level that matters (m)")
     ap.add_argument("--seed-depth", type=int, default=-1000)
     ap.add_argument("--lakes", default=None, help="also write the 'possible lake' layer here (.npy)")
-    ap.add_argument("--lake-min-km2", type=float, default=500.0,
-                    help="smallest basin drawn as a possible lake (km2)")
+    ap.add_argument("--lake-min-km2", type=float, default=20.0,
+                    help="smallest basin kept in the layer (km2); the size actually drawn "
+                         "is set in Blender (pl_lake_min_km2, default 500)")
     ap.add_argument("--probe", type=float, nargs=2, action="append", metavar=("LAT", "LON"),
                     help="print F at these points afterwards")
     a = ap.parse_args(argv)

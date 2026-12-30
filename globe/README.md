@@ -123,7 +123,11 @@ examples. Put the outputs on the internal NVMe (C: or D:), not on E:.
 | `pl_water_reflection` | 0–1 | 0.08 | strength of sun and sky reflections on the sea (1 = physical; lower tames the sun glare) |
 | `pl_water_roughness` | 0–1 | 0.3 | sea surface roughness: higher spreads the sun's reflection |
 | `pl_show_lakes` | 0/1 | 1 | possible lakes in cut-off shelf basins (needs the lakes layer) |
-| `pl_modelled_water_red` / `_green` / `_blue` | 0–1 | 0.10 / 0.18 / 0.24 | shared colour of all modelled water (possible lakes, later palaeorivers) |
+| `pl_lake_min_km2` | km² | 500 | smallest possible lake drawn |
+| `pl_modelled_water_style` | 0/1 | 0 | 0 = realistic, 1 = flat map tint (`pl_modelled_water_map_*`) |
+| `pl_modelled_water_edge_m` | m | 2 | realistic: shoreline softened over this depth below the rim |
+| `pl_modelled_water_roughness` | 0–1 | 0.25 | realistic: water surface roughness |
+| `pl_modelled_water_red` / `_green` / `_blue` | 0–1 | 0.075 / 0.10 / 0.07 | realistic colour of all modelled water (possible lakes, later palaeorivers), linear |
 | `pl_modelled_water_opacity` | 0–1 | 1 | how strongly that colour covers the ground |
 | `pl_water_opacity` | 0–1 | 0 | water shell: 0 = as clear as the absorption allows, 1 = opaque ocean |
 | `pl_water_k_red` / `_green` / `_blue` | 1/m | 0.30 / 0.05 / 0.02 | absorption by true depth (clear tropical water); lower = clearer |
@@ -158,10 +162,13 @@ on the full 15″ grid for one region and reports where it is.
 **Possible lakes (one rule everywhere).** A closed basin on today's
 seafloor (spill level below 0 m) that the sea level of the time leaves cut
 off is drawn as a *possible lake*: the area below its spill level, in the
-shared muted "modelled water" colour, with no water surface and no claimed
-level, since such lakes were not always full. Basins on present-day land
-(Lake Eyre, the Caspian) and basins under `--lake-min-km2` (default 500 km²)
-are left out. Build the layer with `build_flood_level.py ... --lakes
+shared "modelled water" look, with no claimed level, since such lakes were
+not always full. The default look is realistic, like shallow turbid inland
+water seen from orbit: an even olive colour, smooth surface, soft shoreline,
+no depth shading. `pl_modelled_water_style` = 1 switches to a flat map tint.
+Basins on present-day land (Lake Eyre, the Caspian) are left out, and so are
+basins smaller than `pl_lake_min_km2` (default 500 km² for whole-globe
+views; lower it for regional renders). Build the layer with `build_flood_level.py ... --lakes
 D:\globe\src\lakes_1min.npy`, tile it with `--layer lakes`, and switch it
 with `pl_show_lakes`. Palaeorivers will use the same `PL Modelled Water`
 node group and `pl_modelled_water_*` colour.

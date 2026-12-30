@@ -726,7 +726,7 @@ SCENE_PROPS = {
     "pl_coast_band_m": (4.0, 0.0, 50.0, "Height above sea shaded as coast (m)"),
     "pl_snowline_equator_m": (4800.0, 0.0, 8000.0, "Snowline at the equator (m above sea)"),
     "pl_show_lakes": (1.0, 0.0, 1.0, "1 = show cut-off basins on today's seafloor as possible lakes, 0 = off"),
-    "pl_modelled_water_opacity": (0.85, 0.0, 1.0, "Modelled water (possible lakes, later rivers): how strongly its colour covers the ground"),
+    "pl_modelled_water_opacity": (1.0, 0.0, 1.0, "Modelled water (possible lakes, later rivers): how strongly its colour covers the ground"),
     "pl_modelled_water_red": (0.10, 0.0, 1.0, "Modelled water colour, red"),
     "pl_modelled_water_green": (0.18, 0.0, 1.0, "Modelled water colour, green"),
     "pl_modelled_water_blue": (0.24, 0.0, 1.0, "Modelled water colour, blue"),

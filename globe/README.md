@@ -124,7 +124,7 @@ examples. Put the outputs on the internal NVMe (C: or D:), not on E:.
 | `pl_water_roughness` | 0–1 | 0.3 | sea surface roughness: higher spreads the sun's reflection |
 | `pl_show_lakes` | 0/1 | 1 | possible lakes in cut-off shelf basins (needs the lakes layer) |
 | `pl_modelled_water_red` / `_green` / `_blue` | 0–1 | 0.10 / 0.18 / 0.24 | shared colour of all modelled water (possible lakes, later palaeorivers) |
-| `pl_modelled_water_opacity` | 0–1 | 0.85 | how strongly that colour covers the ground |
+| `pl_modelled_water_opacity` | 0–1 | 1 | how strongly that colour covers the ground |
 | `pl_water_opacity` | 0–1 | 0 | water shell: 0 = as clear as the absorption allows, 1 = opaque ocean |
 | `pl_water_k_red` / `_green` / `_blue` | 1/m | 0.30 / 0.05 / 0.02 | absorption by true depth (clear tropical water); lower = clearer |
 | `pl_flat_sea` | 0/1 | 0 | 1 = old look: seafloor flattened to the sea surface and coloured by depth |

@@ -1,0 +1,921 @@
+"""
+Build the seamless palaeo-landscape globe in Blender 5.2 LTS.
+
+Run headless (Windows example, one line):
+  "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" --background
+      --python globe/blender/build_globe_scene.py --
+      --tiles D:/globe/tiles --level L1 --proxy L2
+      --curve D:/globe/curves/rsl_composite_0-100ka.csv
+      --out D:/globe/globe.blend
+
+or from Blender's Scripting tab with the same arguments in ARGS below.
+
+What it makes
+  * PL_Globe: a watertight cube-sphere mesh (radius 6.371 BU, 1 BU = 1000 km)
+    with adaptive subdivision.  Displacement sets each point's absolute
+    radius, so the base mesh's flat facets never show.
+  * PL_Globe material.  Every texture lookup is computed from the 3-D
+    direction of the shading point, not from mesh UVs, through the
+    equi-angular cube map (see globe/pipeline/eac.py).  Neighbouring cube faces
+    are cross-faded over a few texels, so there is no seam at cube edges,
+    corners, the poles or the antimeridian, and no UV seam for displacement
+    to crack along.
+  * Scene custom properties (animatable, read by the shader through
+    Attribute nodes of type View Layer):
+        pl_time_ka                 time before present, ka
+        pl_sea_level_m             sea level relative to present, m
+        pl_vertical_exaggeration   x, displacement only
+        pl_seam_band_texels        cross-fade width at cube edges
+        pl_water_attenuation       1/m, colour of water by depth
+        pl_snowline_equator_m      m, placeholder snow rule
+        pl_coast_band_m            m above sea level shaded as coast
+  * pl_time_ka and pl_sea_level_m keyframed (linear) from a sea-level CSV
+    (age_ka, sea_level_m), one frame per --frames-per-kyr.
+  * Camera and sun aimed by latitude/longitude.
+
+All geographic preparation happens outside Blender (globe/pipeline).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import os
+import sys
+
+import bpy
+import bmesh
+
+R_EARTH_M = 6_371_008.8
+R_BU = 6.371            # 1 Blender unit = 1000 km
+SEAM_DEFAULT = 8.0
+
+# ----------------------------------------------------------------------------
+# small node-graph builder
+# ----------------------------------------------------------------------------
+
+
+class NB:
+    """Terse helper to build shader node graphs from math expressions."""
+
+    def __init__(self, tree):
+        self.t = tree
+        self.col = 0
+        self.row = 0
+
+    def node(self, kind, label=None, **props):
+        n = self.t.nodes.new(kind)
+        for k, v in props.items():
+            setattr(n, k, v)
+        if label:
+            n.label = label
+        n.location = (self.col * 190, -self.row * 160)
+        self.row += 1
+        if self.row > 14:
+            self.row = 0
+            self.col += 1
+        return n
+
+    def feed(self, sock, val):
+        if hasattr(val, "is_output") or isinstance(val, bpy.types.NodeSocket):
+            self.t.links.new(val, sock)
+        elif isinstance(val, (tuple, list)):
+            if len(val) == 3 and len(sock.default_value) == 4:
+                val = (*val, 1.0)
+            sock.default_value = val
+        else:
+            sock.default_value = val
+
+    def math(self, op, a, b=None, c=None, clamp=False, label=None):
+        n = self.node("ShaderNodeMath", label=label, operation=op, use_clamp=clamp)
+        self.feed(n.inputs[0], a)
+        if b is not None:
+            self.feed(n.inputs[1], b)
+        if c is not None:
+            self.feed(n.inputs[2], c)
+        return n.outputs[0]
+
+    # shorthands
+    def add(self, a, b): return self.math("ADD", a, b)
+    def sub(self, a, b): return self.math("SUBTRACT", a, b)
+    def mul(self, a, b): return self.math("MULTIPLY", a, b)
+    def div(self, a, b): return self.math("DIVIDE", a, b)
+    def abs(self, a): return self.math("ABSOLUTE", a)
+    def mx(self, a, b): return self.math("MAXIMUM", a, b)
+    def mn(self, a, b): return self.math("MINIMUM", a, b)
+    def floor(self, a): return self.math("FLOOR", a)
+    def clamp(self, a, lo, hi): return self.mn(self.mx(a, lo), hi)
+    def mad(self, a, b, c): return self.math("MULTIPLY_ADD", a, b, c)
+
+    def vmath(self, op, a, b=None, scale=None):
+        n = self.node("ShaderNodeVectorMath", operation=op)
+        self.feed(n.inputs[0], a)
+        if b is not None:
+            self.feed(n.inputs[1], b)
+        if scale is not None:
+            self.feed(n.inputs["Scale"], scale)
+        return n.outputs["Value"] if op in ("LENGTH", "DOT_PRODUCT", "DISTANCE") else n.outputs["Vector"]
+
+    def sep(self, v):
+        n = self.node("ShaderNodeSeparateXYZ")
+        self.feed(n.inputs[0], v)
+        return n.outputs[0], n.outputs[1], n.outputs[2]
+
+    def comb(self, x, y, z):
+        n = self.node("ShaderNodeCombineXYZ")
+        for s, v in zip(n.inputs, (x, y, z)):
+            self.feed(s, v)
+        return n.outputs[0]
+
+    def maprange(self, v, a0, a1, b0, b1, clamp=True, smooth=False):
+        n = self.node("ShaderNodeMapRange", interpolation_type="SMOOTHSTEP" if smooth else "LINEAR",
+                      clamp=clamp)
+        for s, val in zip(n.inputs[:5], (v, a0, a1, b0, b1)):
+            self.feed(s, val)
+        return n.outputs[0]
+
+    def mixc(self, fac, a, b):
+        n = self.node("ShaderNodeMix", data_type="RGBA")
+        self.feed(n.inputs["Factor"], fac)
+        self.feed(n.inputs[6], a)
+        self.feed(n.inputs[7], b)
+        return n.outputs[2]
+
+    def attr(self, name):
+        n = self.node("ShaderNodeAttribute", label=name, attribute_type="VIEW_LAYER", attribute_name=name)
+        return n.outputs["Fac"]
+
+
+def new_group(name, inputs, outputs):
+    """inputs/outputs: list of (name, socket_type, default)."""
+    if name in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups[name])
+    g = bpy.data.node_groups.new(name, "ShaderNodeTree")
+    for nm, typ, dflt in inputs:
+        s = g.interface.new_socket(nm, in_out="INPUT", socket_type=typ)
+        if dflt is not None:
+            s.default_value = dflt
+    for nm, typ, _ in outputs:
+        g.interface.new_socket(nm, in_out="OUTPUT", socket_type=typ)
+    gi = g.nodes.new("NodeGroupInput")
+    go = g.nodes.new("NodeGroupOutput")
+    gi.location = (-400, 0)
+    go.location = (3000, 0)
+    return g, gi, go
+
+
+# ----------------------------------------------------------------------------
+# node groups
+# ----------------------------------------------------------------------------
+
+
+def build_eac_group():
+    """
+    PL EAC Coords: unit direction -> three UDIM UVs and seam weights.
+    Mirrors eac.py: ab_to_udim_uv() and blend_weights().
+    """
+    g, gi, go = new_group(
+        "PL EAC Coords",
+        [("Direction", "NodeSocketVector", None),
+         ("N", "NodeSocketFloat", 5400.0),
+         ("k", "NodeSocketFloat", 1.0),
+         ("Gutter", "NodeSocketFloat", 16.0),
+         ("Band", "NodeSocketFloat", SEAM_DEFAULT)],
+        [(f"{nm}{c}", typ, None) for c in range(3) for nm, typ in
+         (("UV", "NodeSocketVector"), ("W", "NodeSocketFloat"))])
+    b = NB(g)
+    P = b.vmath("NORMALIZE", gi.outputs["Direction"])
+    x, y, z = b.sep(P)
+    N, k, gut, band = (gi.outputs[s] for s in ("N", "k", "Gutter", "Band"))
+    T = b.div(N, k)
+    n_img = b.mad(gut, 2.0, T)
+    comps = (x, y, z)
+    absv = [b.abs(c) for c in comps]
+    m = b.mx(b.mx(absv[0], absv[1]), absv[2])
+    beta = b.mx(b.div(b.mul(band, math.pi), N), 1e-6)
+    four_pi = 4.0 / math.pi
+    ws = []
+    for c in range(3):
+        neg = b.math("LESS_THAN", comps[c], 0.0)
+        sgn = b.mad(neg, -2.0, 1.0)
+        d = absv[c]
+        if c == 0:
+            gx = b.div(b.mul(sgn, y), d)
+            gy = b.div(z, d)
+        elif c == 1:
+            gx = b.div(b.mul(b.mul(sgn, -1.0), x), d)
+            gy = b.div(z, d)
+        else:
+            gx = b.div(y, d)
+            gy = b.div(b.mul(b.mul(sgn, -1.0), x), d)
+        a_ = b.mul(b.math("ARCTANGENT", gx), four_pi)
+        b_ = b.mul(b.math("ARCTANGENT", gy), four_pi)
+        s = b.mul(b.mul(b.add(a_, 1.0), 0.5), N)
+        q = b.mul(b.mul(b.add(b_, 1.0), 0.5), N)
+        kmax = b.sub(k, 1.0)
+        i = b.clamp(b.floor(b.div(s, T)), 0.0, kmax)
+        j = b.clamp(b.floor(b.div(q, T)), 0.0, kmax)
+        u = b.add(i, b.div(b.add(b.sub(s, b.mul(i, T)), gut), n_img))
+        face = b.add(neg, 2.0 * c)
+        v = b.add(b.mad(face, k, j), b.div(b.add(b.sub(q, b.mul(j, T)), gut), n_img))
+        b.t.links.new(b.comb(u, v, 0.0), go.inputs[f"UV{c}"])
+        w = b.math("DIVIDE", b.sub(b.div(d, m), b.sub(1.0, beta)), beta, clamp=True)
+        ws.append(w)
+    wsum = b.add(b.add(ws[0], ws[1]), ws[2])
+    for c in range(3):
+        b.t.links.new(b.div(ws[c], wsum), go.inputs[f"W{c}"])
+    return g
+
+
+def build_palaeo_group():
+    """
+    PL Palaeo Surface: present-datum elevation z, GIA anomaly A and sea level S
+    -> height above contemporary sea h, water depth, land mask and the
+    object-space displacement vector that puts the point at its exact radius.
+    """
+    g, gi, go = new_group(
+        "PL Palaeo Surface",
+        [("Elevation m", "NodeSocketFloat", 0.0),
+         ("GIA anomaly m", "NodeSocketFloat", 0.0),
+         ("Sea level m", "NodeSocketFloat", 0.0),
+         ("Vertical exaggeration", "NodeSocketFloat", 20.0),
+         ("Position", "NodeSocketVector", None),
+         ("Planet radius m", "NodeSocketFloat", R_EARTH_M),
+         ("Planet radius BU", "NodeSocketFloat", R_BU),
+         ("Flat sea", "NodeSocketFloat", 0.0)],
+        [("Height above sea m", "NodeSocketFloat", None),
+         ("Water depth m", "NodeSocketFloat", None),
+         ("Land", "NodeSocketFloat", None),
+         ("Latitude deg", "NodeSocketFloat", None),
+         ("Displacement", "NodeSocketVector", None)])
+    b = NB(g)
+    zc = b.add(gi.outputs["Elevation m"], gi.outputs["GIA anomaly m"])   # palaeo elevation, present datum
+    S = gi.outputs["Sea level m"]
+    h = b.sub(zc, S)
+    b.t.links.new(h, go.inputs["Height above sea m"])
+    b.t.links.new(b.mx(b.mul(h, -1.0), 0.0), go.inputs["Water depth m"])
+    b.t.links.new(b.math("GREATER_THAN", h, 0.0), go.inputs["Land"])
+    P = gi.outputs["Position"]
+    dirn = b.vmath("NORMALIZE", P)
+    _, _, dz = b.sep(dirn)
+    b.t.links.new(b.math("DEGREES", b.math("ARCSINE", dz)), go.inputs["Latitude deg"])
+    # The solid surface is the real land and seafloor relief.  With "Flat sea"
+    # = 1 it is instead clamped to the sea surface (the old colour-only look).
+    top_m = b.mad(gi.outputs["Flat sea"], b.sub(b.mx(zc, S), zc), zc)
+    r_target = b.mul(gi.outputs["Planet radius BU"],
+                     b.add(1.0, b.div(b.mul(top_m, gi.outputs["Vertical exaggeration"]),
+                                      gi.outputs["Planet radius m"])))
+    target = b.vmath("SCALE", dirn, scale=r_target)
+    b.t.links.new(b.vmath("SUBTRACT", target, P), go.inputs["Displacement"])
+    return g
+
+
+def build_lookup_group(name, image, meta):
+    """
+    One raster layer sampled seamlessly: PL EAC Coords + 3 UDIM image lookups
+    + weighted sum.  Output is in the layer's physical unit (scale/offset
+    from the tile JSON applied).
+    """
+    g, gi, go = new_group(name, [("Direction", "NodeSocketVector", None),
+                                 ("Band", "NodeSocketFloat", SEAM_DEFAULT)],
+                          [("Value", "NodeSocketFloat", None)])
+    b = NB(g)
+    eacn = b.node("ShaderNodeGroup", label="EAC coords")
+    eacn.node_tree = bpy.data.node_groups["PL EAC Coords"]
+    b.feed(eacn.inputs["Direction"], gi.outputs["Direction"])
+    b.feed(eacn.inputs["Band"], gi.outputs["Band"])
+    eacn.inputs["N"].default_value = float(meta["N"])
+    eacn.inputs["k"].default_value = float(meta["k"])
+    eacn.inputs["Gutter"].default_value = float(meta["gutter"])
+    acc = None
+    for c in range(3):
+        tex = b.node("ShaderNodeTexImage", label=f"{name} face-set {c}",
+                     interpolation="Linear", extension="EXTEND")
+        tex.image = image
+        b.feed(tex.inputs["Vector"], eacn.outputs[f"UV{c}"])
+        sepc = b.node("ShaderNodeSeparateColor")
+        b.feed(sepc.inputs[0], tex.outputs["Color"])
+        term = b.mul(sepc.outputs[0], eacn.outputs[f"W{c}"])
+        acc = term if acc is None else b.add(acc, term)
+    scale, offset = meta.get("scale", 1.0), meta.get("offset", 0.0)
+    if scale != 1.0 or offset != 0.0:  # tiles store value*scale+offset
+        acc = b.div(b.sub(acc, offset), scale)
+    b.t.links.new(acc, go.inputs["Value"])
+    g["pl_layer_stem"] = f"{meta['layer']}_{meta['level']}"
+    return g
+
+
+def build_surface_shading_group():
+    """
+    PL Surface Colour (placeholder, stage 1): ocean by depth (Beer-Lambert-like),
+    coast band, hypsometric land, latitude snowline.  Every threshold is in
+    real units.  Stage 2 replaces the land part with climate- and
+    slope-driven land cover.
+    """
+    g, gi, go = new_group(
+        "PL Surface Colour",
+        [("Height above sea m", "NodeSocketFloat", 0.0),
+         ("Water depth m", "NodeSocketFloat", 0.0),
+         ("Latitude deg", "NodeSocketFloat", 0.0),
+         ("Water attenuation per m", "NodeSocketFloat", 0.012),
+         ("Coast band m", "NodeSocketFloat", 4.0),
+         ("Snowline at equator m", "NodeSocketFloat", 4800.0),
+         ("Flat sea", "NodeSocketFloat", 0.0)],
+        [("Color", "NodeSocketColor", None), ("Roughness", "NodeSocketFloat", None),
+         ("Land", "NodeSocketFloat", None)])
+    b = NB(g)
+    h = gi.outputs["Height above sea m"]
+    depth = gi.outputs["Water depth m"]
+    lat = gi.outputs["Latitude deg"]
+    # ocean: shallow shelf colour fades to deep blue with exp(-k * depth)
+    trans = b.math("EXPONENT", b.mul(b.mul(depth, gi.outputs["Water attenuation per m"]), -1.0))
+    water = b.mixc(trans, (0.005, 0.018, 0.06), (0.03, 0.32, 0.36))
+    # seabed seen through the water shell: shelf sands grading to deep-sea mud
+    seabed = b.mixc(b.maprange(depth, 0.0, 150.0, 0.0, 1.0, smooth=True),
+                    (0.58, 0.53, 0.40), (0.36, 0.34, 0.29))
+    seabed = b.mixc(b.maprange(depth, 500.0, 4000.0, 0.0, 1.0, smooth=True), seabed, (0.20, 0.20, 0.19))
+    water = b.mixc(gi.outputs["Flat sea"], seabed, water)
+    # land: hypsometric in metres above the contemporary sea
+    low = (0.13, 0.20, 0.07)
+    mid = (0.30, 0.27, 0.13)
+    high = (0.36, 0.33, 0.30)
+    land = b.mixc(b.maprange(h, 150.0, 1200.0, 0.0, 1.0, smooth=True), low, mid)
+    land = b.mixc(b.maprange(h, 1500.0, 3500.0, 0.0, 1.0, smooth=True), land, high)
+    coast = b.maprange(h, 0.0, gi.outputs["Coast band m"], 1.0, 0.0)
+    land = b.mixc(b.mul(coast, 0.8), land, (0.55, 0.50, 0.38))
+    # snowline falls with latitude (placeholder until climate fields are wired in)
+    alat = b.div(b.abs(lat), 90.0)
+    snow_h = b.mul(gi.outputs["Snowline at equator m"],
+                   b.sub(1.0, b.math("POWER", alat, 1.6)))
+    snow = b.maprange(b.sub(h, snow_h), -150.0, 150.0, 0.0, 1.0, smooth=True)
+    land = b.mixc(snow, land, (0.85, 0.87, 0.9))
+    is_land = b.math("GREATER_THAN", h, 0.0)
+    col = b.mixc(is_land, water, land)
+    rough = b.add(0.3, b.mul(b.mx(is_land, b.sub(1.0, gi.outputs["Flat sea"])), 0.6))
+    b.t.links.new(col, go.inputs["Color"])
+    b.t.links.new(rough, go.inputs["Roughness"])
+    b.t.links.new(is_land, go.inputs["Land"])
+    return g
+
+
+def build_water_group():
+    """
+    PL Water: the sea surface shell.  Light reaching the seafloor and coming
+    back up is attenuated per colour channel by exp(-2 k d), with d the TRUE
+    water depth in metres (from GEBCO, GIA and sea level, not the exaggerated
+    geometry), so shelf colours stay physical at any vertical exaggeration.
+    What is not transmitted is replaced by the colour of the water body.
+    Opacity 0 = as clear as the absorption allows, 1 = opaque ocean.
+    """
+    g, gi, go = new_group(
+        "PL Water",
+        [("Water depth m", "NodeSocketFloat", 0.0),
+         ("Absorption red per m", "NodeSocketFloat", 0.30),
+         ("Absorption green per m", "NodeSocketFloat", 0.05),
+         ("Absorption blue per m", "NodeSocketFloat", 0.02),
+         ("Opacity", "NodeSocketFloat", 0.0),
+         ("Deep water colour", "NodeSocketColor", (0.004, 0.022, 0.055, 1.0)),
+         ("Surface roughness", "NodeSocketFloat", 0.06)],
+        [("Shader", "NodeSocketShader", None), ("Transmittance", "NodeSocketFloat", None)])
+    b = NB(g)
+    d2 = b.mul(gi.outputs["Water depth m"], -2.0)
+    keep = b.sub(1.0, gi.outputs["Opacity"])
+    T = [b.mul(b.math("EXPONENT", b.mul(d2, gi.outputs[f"Absorption {c} per m"])), keep)
+         for c in ("red", "green", "blue")]
+    Tcol = b.node("ShaderNodeCombineColor")
+    for sock, v in zip(Tcol.inputs, T):
+        b.feed(sock, v)
+    Tavg = b.div(b.add(b.add(T[0], T[1]), T[2]), 3.0)
+    transp = b.node("ShaderNodeBsdfTransparent")
+    b.feed(transp.inputs["Color"], Tcol.outputs[0])
+    body = b.node("ShaderNodeBsdfDiffuse")
+    inv = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+    inv.inputs["Factor"].default_value = 1.0
+    b.feed(inv.inputs[6], gi.outputs["Deep water colour"])
+    one_minus = b.node("ShaderNodeCombineColor")
+    for sock, v in zip(one_minus.inputs, T):
+        b.feed(sock, b.sub(1.0, v))
+    b.feed(inv.inputs[7], one_minus.outputs[0])
+    b.feed(body.inputs["Color"], inv.outputs[2])
+    under = b.node("ShaderNodeAddShader")
+    b.feed(under.inputs[0], transp.outputs[0])
+    b.feed(under.inputs[1], body.outputs[0])
+    gloss = b.node("ShaderNodeBsdfGlossy")
+    b.feed(gloss.inputs["Roughness"], gi.outputs["Surface roughness"])
+    fres = b.node("ShaderNodeFresnel")
+    fres.inputs["IOR"].default_value = 1.333
+    mix = b.node("ShaderNodeMixShader")
+    b.feed(mix.inputs[0], fres.outputs[0])
+    b.feed(mix.inputs[1], under.outputs[0])
+    b.feed(mix.inputs[2], gloss.outputs[0])
+    b.t.links.new(mix.outputs[0], go.inputs["Shader"])
+    b.t.links.new(Tavg, go.inputs["Transmittance"])
+    return g
+
+
+def build_ocean_material():
+    build_water_group()
+    mat = bpy.data.materials.get("PL_Ocean") or bpy.data.materials.new("PL_Ocean")
+    mat.use_nodes = True
+    t = mat.node_tree
+    t.nodes.clear()
+    b = NB(t)
+    P = b.node("ShaderNodeTexCoord").outputs["Object"]
+    elev = b.node("ShaderNodeGroup", label="Elevation (GEBCO, m)")
+    elev.node_tree = bpy.data.node_groups["PL Elevation"]
+    b.feed(elev.inputs["Direction"], P)
+    b.feed(elev.inputs["Band"], b.attr("pl_seam_band_texels"))
+    S = b.attr("pl_sea_level_m")
+    zc = b.add(elev.outputs["Value"], b.attr("pl_gia_uniform_m"))
+    depth = b.mx(b.sub(S, zc), 0.0)
+    water = b.node("ShaderNodeGroup", label="Water")
+    water.node_tree = bpy.data.node_groups["PL Water"]
+    b.feed(water.inputs["Water depth m"], depth)
+    for c in ("red", "green", "blue"):
+        b.feed(water.inputs[f"Absorption {c} per m"], b.attr(f"pl_water_k_{c}"))
+    b.feed(water.inputs["Opacity"], b.attr("pl_water_opacity"))
+    # displacement: the shell sits exactly at the sea level of the time
+    pal = b.node("ShaderNodeGroup", label="Sea surface radius")
+    pal.node_tree = bpy.data.node_groups["PL Palaeo Surface"]
+    pal.inputs["Elevation m"].default_value = -1.0e5
+    pal.inputs["Flat sea"].default_value = 1.0
+    b.feed(pal.inputs["Sea level m"], S)
+    b.feed(pal.inputs["Vertical exaggeration"], b.attr("pl_vertical_exaggeration"))
+    b.feed(pal.inputs["Position"], P)
+    out = b.node("ShaderNodeOutputMaterial")
+    b.feed(out.inputs["Surface"], water.outputs["Shader"])
+    vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
+    b.feed(vd.inputs["Vector"], pal.outputs["Displacement"])
+    vd.inputs["Midlevel"].default_value = 0.0
+    vd.inputs["Scale"].default_value = 1.0      # Blender's default is 0.01
+    b.feed(out.inputs["Displacement"], vd.outputs["Displacement"])
+    mat.displacement_method = "DISPLACEMENT"
+    return mat
+
+
+# ----------------------------------------------------------------------------
+# images
+# ----------------------------------------------------------------------------
+
+
+def load_udim(tiles_dir, stem):
+    meta = json.load(open(os.path.join(tiles_dir, stem + ".json")))
+    first = None
+    k = meta["k"]
+    numbers = []
+    for f in range(6):
+        for j in range(k):
+            for i in range(k):
+                numbers.append(1001 + i + 10 * (f * k + j))
+    path = os.path.join(tiles_dir, f"{stem}.{numbers[0]}.exr")
+    missing = [u for u in numbers if not os.path.exists(os.path.join(tiles_dir, f"{stem}.{u}.exr"))]
+    if missing:
+        raise SystemExit(f"{stem}: missing tiles {missing}")
+    name = f"PL_{stem}"
+    if name in bpy.data.images:
+        bpy.data.images.remove(bpy.data.images[name])
+    img = bpy.data.images.load(path, check_existing=False)
+    img.name = name
+    img.source = "TILED"
+    # UDIM path with the <UDIM> token so Blender finds every tile
+    img.filepath = os.path.join(tiles_dir, f"{stem}.<UDIM>.exr")
+    for u in numbers:
+        if not img.tiles.get(u):
+            img.tiles.new(tile_number=u)
+    img.colorspace_settings.name = "Non-Color"
+    img.alpha_mode = "NONE"
+    img.reload()
+    return img, meta
+
+
+# ----------------------------------------------------------------------------
+# geometry
+# ----------------------------------------------------------------------------
+
+
+def make_cube_sphere(name, subdiv, radius):
+    """Watertight cube-sphere with vertices on an equi-angular grid."""
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    frames = [((1, 0, 0), (0, 1, 0), (0, 0, 1)), ((-1, 0, 0), (0, -1, 0), (0, 0, 1)),
+              ((0, 1, 0), (-1, 0, 0), (0, 0, 1)), ((0, -1, 0), (1, 0, 0), (0, 0, 1)),
+              ((0, 0, 1), (0, 1, 0), (-1, 0, 0)), ((0, 0, -1), (0, 1, 0), (1, 0, 0))]
+    cache = {}
+
+    def vert(p):
+        key = tuple(round(c, 9) for c in p)
+        v = cache.get(key)
+        if v is None:
+            v = bm.verts.new(p)
+            cache[key] = v
+        return v
+
+    for c, r, t in frames:
+        grid = []
+        for jj in range(subdiv + 1):
+            row = []
+            for ii in range(subdiv + 1):
+                a = -1 + 2 * ii / subdiv
+                bb = -1 + 2 * jj / subdiv
+                gx, gy = math.tan(a * math.pi / 4), math.tan(bb * math.pi / 4)
+                p = [c[d] + gx * r[d] + gy * t[d] for d in range(3)]
+                L = math.sqrt(sum(q * q for q in p))
+                row.append(vert(tuple(radius * q / L for q in p)))
+            grid.append(row)
+        for jj in range(subdiv):
+            for ii in range(subdiv):
+                quad = [grid[jj][ii], grid[jj][ii + 1], grid[jj + 1][ii + 1], grid[jj + 1][ii]]
+                try:
+                    bm.faces.new(quad)
+                except ValueError:
+                    pass
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    for poly in me.polygons:
+        poly.use_smooth = True
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+# ----------------------------------------------------------------------------
+# material
+# ----------------------------------------------------------------------------
+
+
+def build_material(elev_img, elev_meta, seabed_ao=False):
+    build_eac_group()
+    build_palaeo_group()
+    build_surface_shading_group()
+    look = build_lookup_group("PL Elevation", elev_img, elev_meta)
+
+    mat = bpy.data.materials.get("PL_Globe") or bpy.data.materials.new("PL_Globe")
+    mat.use_nodes = True
+    t = mat.node_tree
+    t.nodes.clear()
+    b = NB(t)
+    texco = b.node("ShaderNodeTexCoord")
+    P = texco.outputs["Object"]
+    band = b.attr("pl_seam_band_texels")
+    elev = b.node("ShaderNodeGroup", label="Elevation (GEBCO, m)")
+    elev.node_tree = look
+    b.feed(elev.inputs["Direction"], P)
+    b.feed(elev.inputs["Band"], band)
+
+    pal = b.node("ShaderNodeGroup", label="Palaeo surface")
+    pal.node_tree = bpy.data.node_groups["PL Palaeo Surface"]
+    b.feed(pal.inputs["Elevation m"], elev.outputs["Value"])
+    b.feed(pal.inputs["GIA anomaly m"], b.attr("pl_gia_uniform_m"))   # stage 3: GIA raster
+    b.feed(pal.inputs["Sea level m"], b.attr("pl_sea_level_m"))
+    b.feed(pal.inputs["Vertical exaggeration"], b.attr("pl_vertical_exaggeration"))
+    b.feed(pal.inputs["Position"], P)
+    flat = b.attr("pl_flat_sea")
+    b.feed(pal.inputs["Flat sea"], flat)
+
+    col = b.node("ShaderNodeGroup", label="Surface colour")
+    col.node_tree = bpy.data.node_groups["PL Surface Colour"]
+    b.feed(col.inputs["Height above sea m"], pal.outputs["Height above sea m"])
+    b.feed(col.inputs["Water depth m"], pal.outputs["Water depth m"])
+    b.feed(col.inputs["Latitude deg"], pal.outputs["Latitude deg"])
+    b.feed(col.inputs["Water attenuation per m"], b.attr("pl_water_attenuation"))
+    b.feed(col.inputs["Coast band m"], b.attr("pl_coast_band_m"))
+    b.feed(col.inputs["Snowline at equator m"], b.attr("pl_snowline_equator_m"))
+    b.feed(col.inputs["Flat sea"], flat)
+
+    base = col.outputs["Color"]
+    if seabed_ao:
+        # Optional occlusion on the seafloor (after John's flat-plane set-up):
+        # hollows and channels darken, which reads well through shallow water.
+        # The search distance is entered in true metres and converted to the
+        # exaggerated scene, so the effect does not change with exaggeration.
+        dist_bu = b.mul(b.mul(b.attr("pl_seabed_ao_distance_m"), b.attr("pl_vertical_exaggeration")),
+                        R_BU / R_EARTH_M)
+        ao = b.node("ShaderNodeAmbientOcclusion", label="Seabed occlusion", samples=16, only_local=True)
+        b.feed(ao.inputs["Distance"], dist_bu)
+        under = b.math("LESS_THAN", pal.outputs["Height above sea m"], 0.0)
+        k = b.mul(b.mul(under, b.attr("pl_seabed_ao_strength")), b.sub(1.0, ao.outputs["AO"]))
+        base = b.mixc(k, base, (0.0, 0.0, 0.0))
+    bsdf = b.node("ShaderNodeBsdfPrincipled")
+    b.feed(bsdf.inputs["Base Color"], base)
+    b.feed(bsdf.inputs["Roughness"], col.outputs["Roughness"])
+    out = b.node("ShaderNodeOutputMaterial")
+    b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
+    vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
+    b.feed(vd.inputs["Vector"], pal.outputs["Displacement"])
+    vd.inputs["Midlevel"].default_value = 0.0
+    vd.inputs["Scale"].default_value = 1.0
+    b.feed(out.inputs["Displacement"], vd.outputs["Displacement"])
+    # AOVs for compositing / checking
+    for nm, sock in (("pl_height_above_sea_m", pal.outputs["Height above sea m"]),
+                     ("pl_land", pal.outputs["Land"]),
+                     ("pl_elevation_m", elev.outputs["Value"])):
+        aov = b.node("ShaderNodeOutputAOV", label=nm)
+        aov.aov_name = nm
+        b.feed(aov.inputs["Value"], sock)
+    mat.displacement_method = "BOTH"
+    return mat
+
+
+# ----------------------------------------------------------------------------
+# scene
+# ----------------------------------------------------------------------------
+
+SCENE_PROPS = {
+    # name: (default, min, max, description)
+    "pl_time_ka": (0.0, 0.0, 1000.0, "Time before present (ka)"),
+    "pl_sea_level_m": (0.0, -200.0, 50.0, "Sea level relative to present (m)"),
+    "pl_vertical_exaggeration": (20.0, 0.0, 200.0, "Vertical exaggeration, displacement only (x)"),
+    "pl_seam_band_texels": (SEAM_DEFAULT, 0.0, 12.0, "Cube-edge cross-fade width (texels); keep <= gutter - 3"),
+    "pl_gia_uniform_m": (0.0, -500.0, 500.0, "Placeholder uniform GIA offset until GIA rasters arrive (m)"),
+    "pl_water_attenuation": (0.012, 0.0, 1.0, "Water colour attenuation (1/m)"),
+    "pl_coast_band_m": (4.0, 0.0, 50.0, "Height above sea shaded as coast (m)"),
+    "pl_snowline_equator_m": (4800.0, 0.0, 8000.0, "Snowline at the equator (m above sea)"),
+    "pl_water_opacity": (0.0, 0.0, 1.0, "Sea shell: 0 = clear (seafloor visible), 1 = opaque ocean"),
+    "pl_water_k_red": (0.30, 0.0, 5.0, "Water absorption, red (1/m, true depth)"),
+    "pl_water_k_green": (0.05, 0.0, 5.0, "Water absorption, green (1/m, true depth)"),
+    "pl_water_k_blue": (0.02, 0.0, 5.0, "Water absorption, blue (1/m, true depth)"),
+    "pl_seabed_ao_strength": (0.6, 0.0, 1.0, "Seafloor occlusion strength (needs --seabed-ao)"),
+    "pl_seabed_ao_distance_m": (30.0, 0.0, 5000.0, "Seafloor occlusion search height (true m)"),
+    "pl_flat_sea": (0.0, 0.0, 1.0, "1 = flatten the seafloor to the sea surface and colour by depth (no water shell needed)"),
+}
+
+
+def set_scene_props(scene):
+    for k, (v, lo, hi, desc) in SCENE_PROPS.items():
+        scene[k] = float(v)
+        ui = scene.id_properties_ui(k)
+        ui.update(min=lo, max=hi, description=desc)
+
+
+def bake_curve(scene, csv_path, frames_per_kyr=1, start_ka=None, end_ka=None):
+    """
+    Keyframe the timeline from a sea-level CSV (columns age_ka, sea_level_m).
+
+    Frame 1 is the oldest age and time runs forward to the youngest, at
+    frames_per_kyr frames per kyr.  Each CSV row is keyed at its exact
+    (possibly fractional) frame, so sub-kyr rows such as the 19 ka dip are
+    kept rather than rounded away.  All keys are LINEAR: Bezier keys would
+    overshoot sharp features.
+    """
+    rows = []
+    with open(csv_path, newline="") as f:
+        for r in csv.DictReader(f):
+            rows.append((float(r["age_ka"]), float(r["sea_level_m"])))
+    rows.sort()
+    if start_ka is not None:
+        rows = [r for r in rows if r[0] <= start_ka]
+    if end_ka is not None:
+        rows = [r for r in rows if r[0] >= end_ka]
+    ages = [r[0] for r in rows]
+    if len(set(ages)) != len(ages):
+        raise SystemExit(f"{csv_path}: duplicate ages")
+    oldest, youngest = rows[-1][0], rows[0][0]
+
+    def frame_of(age):
+        return 1.0 + (oldest - age) * frames_per_kyr
+
+    for k in ("pl_time_ka", "pl_sea_level_m"):
+        if scene.animation_data and scene.animation_data.action:
+            for fc in _fcurves(scene.animation_data):
+                if fc.data_path == f'["{k}"]':
+                    fc.keyframe_points.clear()
+    for age in (oldest, youngest):
+        scene["pl_time_ka"] = age
+        scene.keyframe_insert('["pl_time_ka"]', frame=frame_of(age))
+    for age, sl in rows:
+        scene["pl_sea_level_m"] = sl
+        scene.keyframe_insert('["pl_sea_level_m"]', frame=frame_of(age))
+    for fc in _fcurves(scene.animation_data):
+        for kp in fc.keyframe_points:
+            kp.interpolation = "LINEAR"
+        fc.extrapolation = "CONSTANT"
+    scene.frame_start = 1
+    scene.frame_end = int(round(frame_of(youngest)))
+    scene["pl_curve_source"] = os.path.basename(csv_path)
+    scene["pl_frames_per_kyr"] = frames_per_kyr
+
+
+def _fcurves(ad):
+    act = ad.action
+    try:  # Blender 4.4+ layered actions
+        out = []
+        for layer in act.layers:
+            for strip in layer.strips:
+                for bag in strip.channelbags:
+                    out.extend(bag.fcurves)
+        if out:
+            return out
+    except AttributeError:
+        pass
+    return list(getattr(act, "fcurves", []))
+
+
+def latlon_vec(lat, lon, r=1.0):
+    la, lo = math.radians(lat), math.radians(lon)
+    return (r * math.cos(la) * math.cos(lo), r * math.cos(la) * math.sin(lo), r * math.sin(la))
+
+
+def aim(ob, target=(0, 0, 0)):
+    from mathutils import Vector
+    d = Vector(target) - ob.location
+    ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+
+
+def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens_mm):
+    cam = bpy.data.objects.get("PL_Camera")
+    if cam is None:
+        cam = bpy.data.objects.new("PL_Camera", bpy.data.cameras.new("PL_Camera"))
+        scene.collection.objects.link(cam)
+    cam.data.lens = lens_mm
+    cam.data.clip_start = 0.01
+    cam.data.clip_end = 1000.0
+    cam.location = latlon_vec(look_lat, look_lon, R_BU + alt_km / 1000.0)
+    aim(cam)
+    scene.camera = cam
+    sun = bpy.data.objects.get("PL_Sun")
+    if sun is None:
+        sun = bpy.data.objects.new("PL_Sun", bpy.data.lights.new("PL_Sun", "SUN"))
+        scene.collection.objects.link(sun)
+    sun.data.energy = 4.0
+    sun.data.angle = math.radians(0.53)
+    sun.location = latlon_vec(sun_lat, sun_lon, 30.0)
+    aim(sun)
+    world = scene.world or bpy.data.worlds.new("PL_World")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg:
+        bg.inputs["Color"].default_value = (0.002, 0.003, 0.006, 1)
+        bg.inputs["Strength"].default_value = 1.0
+
+
+def configure_render(scene, device, samples, res, dicing_px, use_cache):
+    scene.render.engine = "CYCLES"
+    cy = scene.cycles
+    cy.samples = samples
+    cy.use_denoising = True
+    cy.dicing_rate = dicing_px
+    cy.preview_dicing_rate = 4.0
+    cy.offscreen_dicing_scale = 8.0
+    scene.render.resolution_x, scene.render.resolution_y = res
+    scene.render.use_texture_cache = use_cache
+    scene.render.use_auto_generate_texture_cache = use_cache
+    scene.view_settings.view_transform = "AgX"
+    if device != "CPU":
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        prefs.compute_device_type = device
+        prefs.get_devices()
+        for d in prefs.devices:
+            d.use = d.type == device
+        cy.device = "GPU"
+    else:
+        cy.device = "CPU"
+    for nm in ("pl_height_above_sea_m", "pl_land", "pl_elevation_m"):
+        vl = scene.view_layers[0]
+        if nm not in vl.aovs:
+            a = vl.aovs.add()
+            a.name = nm
+            a.type = "VALUE"
+
+
+LOD_SWITCH_TEXT = '''\
+# Switch the globe between tile levels (e.g. L2 for the viewport, L1/L0 to render).
+# Edit LEVEL and press Alt+P.  The tiles folder is stored on the scene.
+import bpy, json, os
+LEVEL = "L2"
+sc = bpy.context.scene
+tiles = bpy.path.abspath(sc["pl_tiles_dir"])
+meta = json.load(open(os.path.join(tiles, f"elev_{LEVEL}.json")))
+name = f"PL_elev_{LEVEL}"
+img = bpy.data.images.get(name)
+if img is None:
+    k = meta["k"]
+    nums = [1001 + i + 10 * (f * k + j) for f in range(6) for j in range(k) for i in range(k)]
+    img = bpy.data.images.load(os.path.join(tiles, f"elev_{LEVEL}.{nums[0]}.exr"))
+    img.name = name; img.source = "TILED"
+    img.filepath = os.path.join(tiles, f"elev_{LEVEL}.<UDIM>.exr")
+    for u in nums:
+        if not img.tiles.get(u): img.tiles.new(tile_number=u)
+    img.colorspace_settings.name = "Non-Color"; img.reload()
+g = bpy.data.node_groups["PL Elevation"]
+for n in g.nodes:
+    if n.type == "TEX_IMAGE": n.image = img
+    if n.type == "GROUP" and n.node_tree.name == "PL EAC Coords":
+        n.inputs["N"].default_value = meta["N"]; n.inputs["k"].default_value = meta["k"]
+        n.inputs["Gutter"].default_value = meta["gutter"]
+sc["pl_level"] = LEVEL
+print("globe now uses", LEVEL)
+'''
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tiles", required=True, help="folder with elev_<LEVEL>.json and tiles")
+    ap.add_argument("--level", default="L1", help="tile level used by the material")
+    ap.add_argument("--proxy", default=None, help="also register this level (e.g. L2) for the viewport")
+    ap.add_argument("--curve", default=None, help="CSV with age_ka, sea_level_m")
+    ap.add_argument("--frames-per-kyr", type=int, default=1)
+    ap.add_argument("--subdiv", type=int, default=48, help="base mesh quads per cube-face edge")
+    ap.add_argument("--dicing-px", type=float, default=1.0)
+    ap.add_argument("--ve", type=float, default=20.0)
+    ap.add_argument("--look", type=float, nargs=2, default=(-12.0, 130.0), metavar=("LAT", "LON"))
+    ap.add_argument("--alt-km", type=float, default=14000.0)
+    ap.add_argument("--lens", type=float, default=50.0)
+    ap.add_argument("--sun", type=float, nargs=2, default=(5.0, 100.0), metavar=("LAT", "LON"))
+    ap.add_argument("--device", default="CPU", choices=["CPU", "OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"])
+    ap.add_argument("--samples", type=int, default=64)
+    ap.add_argument("--res", type=int, nargs=2, default=(1920, 1080))
+    ap.add_argument("--texture-cache", action="store_true", help="enable Cycles texture cache (.tx)")
+    ap.add_argument("--sea-level", type=float, default=None, help="fixed sea level (m) when no curve")
+    ap.add_argument("--seam-band", type=float, default=None, help="cube-edge cross-fade (texels)")
+    ap.add_argument("--no-ocean", action="store_true",
+                    help="no water shell: flatten the sea and colour it by depth instead")
+    ap.add_argument("--seabed-ao", action="store_true",
+                    help="add ambient occlusion to the seafloor (costs render time)")
+    ap.add_argument("--water-opacity", type=float, default=None)
+    ap.add_argument("--fresh", action="store_true", help="start from an empty scene")
+    ap.add_argument("--out", default=None, help="save .blend here")
+    ap.add_argument("--render", default=None, help="render the current frame to this image")
+    ap.add_argument("--frame", type=int, default=None)
+    a = ap.parse_args(argv)
+
+    if a.fresh:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    tiles = os.path.abspath(a.tiles)
+    elev_img, elev_meta = load_udim(tiles, f"elev_{a.level}")
+    if a.proxy:
+        load_udim(tiles, f"elev_{a.proxy}")
+
+    set_scene_props(scene)
+    scene["pl_vertical_exaggeration"] = a.ve
+    scene["pl_tiles_dir"] = tiles
+    scene["pl_level"] = a.level
+    band_max = elev_meta["gutter"] - 3
+    if SCENE_PROPS["pl_seam_band_texels"][0] > band_max:
+        scene["pl_seam_band_texels"] = float(band_max)
+
+    old = bpy.data.objects.get("PL_Globe")
+    if old:
+        bpy.data.objects.remove(old)
+    globe = make_cube_sphere("PL_Globe", a.subdiv, R_BU)
+    mat = build_material(elev_img, elev_meta, a.seabed_ao)
+    globe.data.materials.append(mat)
+    # worst-case |displacement|: facet sagitta + exaggerated relief, in BU
+    sag = R_BU * (1 - math.cos(math.pi / 4 / a.subdiv))
+    mat.max_vertex_displacement = sag + R_BU * 11500.0 * max(a.ve, 1.0) / R_EARTH_M
+    mod = globe.modifiers.new("PL_Adaptive", "SUBSURF")
+    mod.subdivision_type = "SIMPLE"
+    mod.levels = 1
+    mod.render_levels = 1
+    mod.use_adaptive_subdivision = True
+    mod.adaptive_space = "PIXEL"
+    mod.adaptive_pixel_size = a.dicing_px
+
+    # sea-surface shell at the sea level of the time
+    old = bpy.data.objects.get("PL_Ocean")
+    if old:
+        bpy.data.objects.remove(old)
+    if not a.no_ocean:
+        ocean = make_cube_sphere("PL_Ocean", a.subdiv, R_BU)
+        omat = build_ocean_material()
+        ocean.data.materials.append(omat)
+        omat.max_vertex_displacement = sag + R_BU * 250.0 * max(a.ve, 1.0) / R_EARTH_M
+        om = ocean.modifiers.new("PL_Adaptive", "SUBSURF")
+        om.subdivision_type = "SIMPLE"
+        om.levels = om.render_levels = 1
+        om.use_adaptive_subdivision = True
+        om.adaptive_space = "PIXEL"
+        om.adaptive_pixel_size = max(4.0, a.dicing_px)   # a smooth sphere needs less dicing
+    else:
+        scene["pl_flat_sea"] = 1.0
+
+    setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, a.sun[0], a.sun[1], a.lens)
+    configure_render(scene, a.device, a.samples, a.res, a.dicing_px, a.texture_cache)
+    if a.seam_band is not None:
+        scene["pl_seam_band_texels"] = min(a.seam_band, float(band_max))
+    if a.curve:
+        bake_curve(scene, a.curve, a.frames_per_kyr)
+    elif a.sea_level is not None:
+        scene["pl_sea_level_m"] = a.sea_level
+    if a.water_opacity is not None:
+        scene["pl_water_opacity"] = a.water_opacity
+    txt = bpy.data.texts.get("pl_switch_lod.py") or bpy.data.texts.new("pl_switch_lod.py")
+    txt.from_string(LOD_SWITCH_TEXT)
+
+    if a.frame is not None:
+        scene.frame_set(a.frame)
+    if a.out:
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(a.out), relative_remap=False)
+        print("saved", a.out)
+    if a.render:
+        scene.render.filepath = os.path.abspath(a.render)
+        bpy.ops.render.render(write_still=True)
+        print("rendered", a.render)
+
+
+if __name__ == "__main__":
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+    main(argv)

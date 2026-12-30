@@ -120,8 +120,11 @@ examples. Put the outputs on the internal NVMe (C: or D:), not on E:.
 | `pl_vertical_exaggeration` | × | 20 | displacement only; shading is computed at true scale |
 | `pl_seam_band_texels` | texels | 8 | cube-edge cross-fade; keep ≤ gutter − 3 |
 | `pl_gia_uniform_m` | m | 0 | placeholder until GIA rasters (stage 3) |
-| `pl_water_reflection` | 0–1 | 0.12 | strength of sun and sky reflections on the sea (1 = physical; lower tames the sun glare) |
-| `pl_water_roughness` | 0–1 | 0.15 | sea surface roughness: higher spreads the sun's reflection |
+| `pl_water_reflection` | 0–1 | 0.08 | strength of sun and sky reflections on the sea (1 = physical; lower tames the sun glare) |
+| `pl_water_roughness` | 0–1 | 0.3 | sea surface roughness: higher spreads the sun's reflection |
+| `pl_show_lakes` | 0/1 | 1 | possible lakes in cut-off shelf basins (needs the lakes layer) |
+| `pl_modelled_water_red` / `_green` / `_blue` | 0–1 | 0.10 / 0.18 / 0.24 | shared colour of all modelled water (possible lakes, later palaeorivers) |
+| `pl_modelled_water_opacity` | 0–1 | 0.85 | how strongly that colour covers the ground |
 | `pl_water_opacity` | 0–1 | 0 | water shell: 0 = as clear as the absorption allows, 1 = opaque ocean |
 | `pl_water_k_red` / `_green` / `_blue` | 1/m | 0.30 / 0.05 / 0.02 | absorption by true depth (clear tropical water); lower = clearer |
 | `pl_flat_sea` | 0/1 | 0 | 1 = old look: seafloor flattened to the sea surface and coloured by depth |
@@ -151,6 +154,17 @@ at the LGM) is also shown dry for now; a lake-level layer is on the roadmap.
 The block minimum can only deepen channels, never close them, so a basin
 that shows dry has a real sill in GEBCO. `check_sill.py` measures the sill
 on the full 15″ grid for one region and reports where it is.
+
+**Possible lakes (one rule everywhere).** A closed basin on today's
+seafloor (spill level below 0 m) that the sea level of the time leaves cut
+off is drawn as a *possible lake*: the area below its spill level, in the
+shared muted "modelled water" colour, with no water surface and no claimed
+level, since such lakes were not always full. Basins on present-day land
+(Lake Eyre, the Caspian) and basins under `--lake-min-km2` (default 500 km²)
+are left out. Build the layer with `build_flood_level.py ... --lakes
+D:\globe\src\lakes_1min.npy`, tile it with `--layer lakes`, and switch it
+with `pl_show_lakes`. Palaeorivers will use the same `PL Modelled Water`
+node group and `pl_modelled_water_*` colour.
 
 **On-screen age.** Every .blend built by the script has a small white label
 in the bottom-left corner of the camera view: age in ka and sea level. It is

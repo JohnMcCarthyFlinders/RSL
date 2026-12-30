@@ -88,7 +88,8 @@ def label_wrapped(mask):
     return lab, n
 
 
-def build(src_path, out_path, factor=4, hi=20, seed_depth=-1000, pad=256):
+def build(src_path, out_path, factor=4, hi=20, seed_depth=-1000, pad=256,
+          lakes_out=None, lake_min_km2=500.0):
     """
     F = the lowest water level at which the cell is joined to the ocean seed,
     computed exactly (not in steps) as a morphological reconstruction by
@@ -143,7 +144,42 @@ def build(src_path, out_path, factor=4, hi=20, seed_depth=-1000, pad=256):
     }
     json.dump(meta, open(out_path + ".json", "w"), indent=2)
     print(f"{n_closed:,} cells lie in closed depressions; wrote {out_path} in {time.time()-t0:.0f}s")
+    if lakes_out:
+        possible_lakes(F, zf, closed, lakes_out, lake_min_km2)
     return out
+
+
+def possible_lakes(F, z, closed, path, min_km2, lowest_m=-200.0):
+    """
+    'Possible lake' layer: closed basins on TODAY'S SEAFLOOR (spill level
+    below 0 m, so the sea reaches them now) that are cut off whenever sea
+    level falls below their spill level.  Basins on present-day land (Lake
+    Eyre, the Caspian, the Dead Sea) have spill levels at or above 0 and are
+    left out.  Basins smaller than min_km2 are left out.  Stores the spill
+    level for kept basins and ALWAYS (-1000) elsewhere.
+    """
+    H, W = F.shape
+    # spill level below 0 (today's seafloor) but above lowest_m (deeper
+    # basins are never cut off by glacial sea levels, so they don't matter)
+    shelf = closed & (F < 0) & (F > lowest_m)
+    lab, n = label_wrapped(shelf)
+    lat = 90.0 - (np.arange(H) + 0.5) * 180.0 / H
+    cell_km2 = (111.195 * 360.0 / W) ** 2 * np.cos(np.radians(lat))
+    area = ndimage.sum(np.broadcast_to(cell_km2[:, None], F.shape), lab, index=np.arange(n + 1))
+    area[0] = 0
+    keep = area >= min_km2
+    mask = keep[lab]
+    out = np.where(mask, np.round(F), ALWAYS).astype(np.int16)
+    np.save(path, out)
+    big = np.sort(area[1:])[::-1]
+    print(f"possible lakes: {n:,} closed basins on today's seafloor with spill levels above {lowest_m:g} m; "
+          f"{int(keep[1:].sum()):,} are at least {min_km2:g} km2 (kept)")
+    for lim in (10, 100, 500, 1000, 5000):
+        print(f"  basins >= {lim:>5} km2: {int((big >= lim).sum()):,}")
+    json.dump({"what": "spill level (m) of closed basins on today's seafloor, >= min_km2; "
+                       f"{ALWAYS} elsewhere", "min_km2": min_km2, "kept_basins": int(keep[1:].sum()),
+               "cells_per_degree": W / 360.0}, open(path + ".json", "w"), indent=2)
+    print(f"wrote {path}")
 
 
 def main(argv=None):
@@ -153,10 +189,14 @@ def main(argv=None):
     ap.add_argument("--factor", type=int, default=4, help="block-min factor (4 = 1 arc-minute)")
     ap.add_argument("--max", type=int, default=20, help="highest sea level that matters (m)")
     ap.add_argument("--seed-depth", type=int, default=-1000)
+    ap.add_argument("--lakes", default=None, help="also write the 'possible lake' layer here (.npy)")
+    ap.add_argument("--lake-min-km2", type=float, default=500.0,
+                    help="smallest basin drawn as a possible lake (km2)")
     ap.add_argument("--probe", type=float, nargs=2, action="append", metavar=("LAT", "LON"),
                     help="print F at these points afterwards")
     a = ap.parse_args(argv)
-    F = build(a.src, a.out, a.factor, a.max, a.seed_depth)
+    F = build(a.src, a.out, a.factor, a.max, a.seed_depth,
+              lakes_out=a.lakes, lake_min_km2=a.lake_min_km2)
     cpd = F.shape[1] / 360.0
     for lat, lon in a.probe or []:
         r = int((90 - lat) * cpd)

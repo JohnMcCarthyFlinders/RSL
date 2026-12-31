@@ -1468,7 +1468,7 @@ SCENE_PROPS = {
     "pl_show_present_lakes": (1.0, 0.0, 1.0, "Draw large present-day lakes (Caspian etc.) at today's level at every age"),
     "pl_modelled_water_depth_m": (30.0, 1.0, 500.0, "Depth over which lake water darkens (m)"),
     "pl_shelf_valleys": (1.0, 0.0, 1.0, "With pl_land_detail on: darker, greener ground along modelled valleys on the exposed shelf"),
-    "pl_land_detail": (0.0, 0.0, 2.0, "Fine land texture (Blue Marble detail; borrowed on the exposed shelf); 0 = off"),
+    "pl_land_detail": (1.5, 0.0, 2.0, "Fine land texture (Blue Marble detail; borrowed on the exposed shelf); 0 = off"),
     "pl_use_ground_colour": (1.0, 0.0, 1.0, "Bare-ground colour from Blue Marble (1) or one colour per vegetation type (0)"),
     "pl_climate_warp_deg": (0.6, 0.0, 3.0, "Irregular edges between vegetation zones (degrees of warp; 0 = raw 0.5 degree cells)"),
     "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),

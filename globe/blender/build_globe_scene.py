@@ -244,7 +244,8 @@ def build_palaeo_group():
          ("Planet radius m", "NodeSocketFloat", R_EARTH_M),
          ("Planet radius BU", "NodeSocketFloat", R_BU),
          ("Flat sea", "NodeSocketFloat", 0.0),
-         ("Flood level m", "NodeSocketFloat", -1.0e4)],
+         ("Flood level m", "NodeSocketFloat", -1.0e4),
+         ("Lake level m", "NodeSocketFloat", -1.0e5)],
         [("Height above sea m", "NodeSocketFloat", None),
          ("Water depth m", "NodeSocketFloat", None),
          ("Land", "NodeSocketFloat", None),
@@ -271,6 +272,8 @@ def build_palaeo_group():
     # The solid surface is the real land and seafloor relief.  With "Flat sea"
     # = 1 it is instead clamped to the sea surface (the old colour-only look).
     top_m = b.mad(b.mul(gi.outputs["Flat sea"], wet), b.sub(b.mx(zc, S), zc), zc)
+    # lakes (modelled and present-day) have a flat surface at their level
+    top_m = b.mx(top_m, gi.outputs["Lake level m"])
     r_target = b.mul(gi.outputs["Planet radius BU"],
                      b.add(1.0, b.div(b.mul(top_m, gi.outputs["Vertical exaggeration"]),
                                       gi.outputs["Planet radius m"])))
@@ -351,14 +354,17 @@ def build_surface_shading_group():
     high = (0.36, 0.33, 0.30)
     land = b.mixc(b.maprange(h, 150.0, 1200.0, 0.0, 1.0, smooth=True), low, mid)
     land = b.mixc(b.maprange(h, 1500.0, 3500.0, 0.0, 1.0, smooth=True), land, high)
-    coast = b.maprange(h, 0.0, gi.outputs["Coast band m"], 1.0, 0.0)
+    # beach band just above the sea; ground below sea level that the sea
+    # can't reach (closed basins) is NOT beach, so it gets no band
+    coast = b.mul(b.maprange(h, 0.0, gi.outputs["Coast band m"], 1.0, 0.0),
+                  b.math("GREATER_THAN", h, -0.01))
     land = b.mixc(b.mul(coast, 0.8), land, (0.55, 0.50, 0.38))
     # snowline falls with latitude (placeholder until climate fields are wired in)
     alat = b.div(b.abs(lat), 90.0)
     snow_h = b.mul(gi.outputs["Snowline at equator m"],
                    b.sub(1.0, b.math("POWER", alat, 1.6)))
     snow = b.maprange(b.sub(h, snow_h), -150.0, 150.0, 0.0, 1.0, smooth=True)
-    land = b.mixc(snow, land, (0.85, 0.87, 0.9))
+    land = b.mixc(snow, land, ICE_RGB)
     is_land = gi.outputs["Land"]
     col = b.mixc(is_land, water, land)
     rough = b.add(0.3, b.mul(b.mx(is_land, b.sub(1.0, gi.outputs["Flat sea"])), 0.6))
@@ -384,7 +390,7 @@ def build_water_group():
          ("Absorption green per m", "NodeSocketFloat", 0.05),
          ("Absorption blue per m", "NodeSocketFloat", 0.02),
          ("Opacity", "NodeSocketFloat", 0.0),
-         ("Deep water colour", "NodeSocketColor", (0.004, 0.022, 0.055, 1.0)),
+         ("Deep water colour", "NodeSocketColor", (0.004, 0.006, 0.045, 1.0)),   # navy, as in satellite true colour
          ("Surface roughness", "NodeSocketFloat", 0.06),
          ("Sun reflection strength", "NodeSocketFloat", 1.0)],
         [("Shader", "NodeSocketShader", None), ("Transmittance", "NodeSocketFloat", None)])
@@ -402,7 +408,10 @@ def build_water_group():
     body = b.node("ShaderNodeBsdfDiffuse")
     inv = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
     inv.inputs["Factor"].default_value = 1.0
-    b.feed(inv.inputs[6], gi.outputs["Deep water colour"])
+    # shallow coastal water scatters turquoise (suspended sediment, bright
+    # floor), fading to the deep colour over a few tens of metres
+    shallow = b.math("EXPONENT", b.div(gi.outputs["Water depth m"], -25.0))
+    b.feed(inv.inputs[6], b.mixc(b.mul(shallow, 0.8), gi.outputs["Deep water colour"], (0.02, 0.14, 0.13)))
     one_minus = b.node("ShaderNodeCombineColor")
     for sock, v in zip(one_minus.inputs, T):
         b.feed(sock, b.sub(1.0, v))
@@ -598,7 +607,8 @@ def build_modelled_water_group():
         "PL Modelled Water",
         [("Ground colour", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)),
          ("Amount", "NodeSocketFloat", 0.0),
-         ("Depth below rim m", "NodeSocketFloat", 100.0)],
+         ("Depth below rim m", "NodeSocketFloat", 100.0),
+         ("Position", "NodeSocketVector", (0, 0, 0))],
         [("Color", "NodeSocketColor", None), ("Cover", "NodeSocketFloat", None)])
     b = NB(g)
     style = b.attr("pl_modelled_water_style")
@@ -616,13 +626,28 @@ def build_modelled_water_group():
     real_cover = b.mul(b.mul(gi.outputs["Amount"], soft), b.attr("pl_modelled_water_opacity"))
     map_cover = gi.outputs["Amount"]
     cover = b.add(b.mul(real_cover, b.sub(1.0, style)), b.mul(map_cover, style))
-    water = b.mixc(style, rgb("pl_modelled_water"), rgb("pl_modelled_water_map"))
+    # realistic style: paler over shallows, darker over deep water (depth
+    # below the flat surface, like light lost in turbid water), with soft
+    # natural variation (plumes, wind slicks) at ~10-50 km
+    deep = b.sub(1.0, b.math("EXPONENT", b.div(b.mul(b.mx(gi.outputs["Depth below rim m"], 0.0), -1.0),
+                                                b.mx(b.attr("pl_modelled_water_depth_m"), 0.1))))
+    nz = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+    b.feed(nz.inputs["Vector"], gi.outputs["Position"])
+    nz.inputs["Scale"].default_value = 250.0
+    nz.inputs["Detail"].default_value = 4.0
+    nz.inputs["Roughness"].default_value = 0.55
+    tone = b.mul(b.sub(1.35, b.mul(deep, 0.75)), b.add(1.0, b.mul(b.sub(nz.outputs["Fac"], 0.5), 0.3)))
+    shade = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+    b.feed(shade.inputs["Factor"], 1.0)
+    b.feed(shade.inputs[6], rgb("pl_modelled_water"))
+    b.feed(shade.inputs[7], b.comb(tone, tone, tone))
+    water = b.mixc(style, shade.outputs[2], rgb("pl_modelled_water_map"))
     b.t.links.new(b.mixc(cover, gi.outputs["Ground colour"], water), go.inputs["Color"])
     b.t.links.new(b.mul(cover, b.sub(1.0, style)), go.inputs["Cover"])
     return g
 
 
-def modelled_water(b, ground, amount, depth):
+def modelled_water(b, ground, amount, depth, position=None):
     """Apply the shared modelled-water look (use this for rivers later too).
     Returns (colour, cover)."""
     g = bpy.data.node_groups.get("PL Modelled Water") or build_modelled_water_group()
@@ -631,7 +656,23 @@ def modelled_water(b, ground, amount, depth):
     b.feed(n.inputs["Ground colour"], ground)
     b.feed(n.inputs["Amount"], amount)
     b.feed(n.inputs["Depth below rim m"], depth)
+    if position is not None:
+        b.feed(n.inputs["Position"], position)
     return n.outputs["Color"], n.outputs["Cover"]
+
+
+def present_lake_level(b, P):
+    """Surface level (m) of present-day lakes at P, or -1e4 (or None without
+    the layer from build_present_lakes.py)."""
+    g = bpy.data.node_groups.get("PL Present Lakes")
+    if g is None:
+        return None
+    n = b.node("ShaderNodeGroup", label="Present-day lake level (m)")
+    n.node_tree = g
+    b.feed(n.inputs["Direction"], P)
+    sep = b.node("ShaderNodeSeparateColor")
+    b.feed(sep.inputs[0], n.outputs["Color"])
+    return sep.outputs[0]
 
 
 def possible_lake_factor(b, P, band, elev_value, land):
@@ -640,7 +681,7 @@ def possible_lake_factor(b, P, band, elev_value, land):
     size, times pl_show_lakes.  Layers from build_flood_level.py --lakes."""
     g = bpy.data.node_groups.get("PL Possible Lakes")
     if g is None:
-        return None, None
+        return None, None, None
     n = b.node("ShaderNodeGroup", label="Possible lake spill level (m)")
     n.node_tree = g
     b.feed(n.inputs["Direction"], P)
@@ -660,7 +701,325 @@ def possible_lake_factor(b, P, band, elev_value, land):
         big = b.math("GREATER_THAN", na.outputs["Value"],
                      b.math("LOGARITHM", b.mx(b.attr("pl_lake_min_km2"), 1.0), 10.0))
         amt = b.mul(amt, big)
-    return amt, depth
+    return amt, depth, Fl
+
+
+def load_climate(tiles_dir):
+    """Climate atlases from build_climate_layers.py, or None."""
+    mp = os.path.join(tiles_dir, "climate.json")
+    if not os.path.exists(mp):
+        return None
+    meta = json.load(open(mp))
+    imgs = {}
+    for k in ("A", "B", "C", "D"):
+        path = os.path.join(tiles_dir, f"climate_{k}.exr")
+        if not os.path.exists(path):
+            continue
+        img = bpy.data.images.get(f"PL_climate_{k}")
+        if img is None or bpy.path.abspath(img.filepath) != path:
+            img = bpy.data.images.load(path, check_existing=True)
+            img.name = f"PL_climate_{k}"
+        img.colorspace_settings.name = "Non-Color"
+        imgs[k] = img
+    return meta, imgs
+
+
+def load_ground_colour(tiles_dir):
+    """Bare-ground colour from build_ground_colour.py, or None."""
+    mp = os.path.join(tiles_dir, "ground_colour.json")
+    path = os.path.join(tiles_dir, "ground_colour.exr")
+    if not (os.path.exists(mp) and os.path.exists(path)):
+        return None
+    img = bpy.data.images.load(path, check_existing=True)
+    img.name = "PL_ground_colour"
+    img.colorspace_settings.name = "Non-Color"
+    return json.load(open(mp)), img
+
+
+def load_land_detail(tiles_dir):
+    """Fine brightness detail from build_land_detail.py, or None."""
+    mp = os.path.join(tiles_dir, "land_detail.json")
+    path = os.path.join(tiles_dir, "land_detail.exr")
+    if not (os.path.exists(mp) and os.path.exists(path)):
+        return None
+    img = bpy.data.images.load(path, check_existing=True)
+    img.name = "PL_land_detail"
+    img.colorspace_settings.name = "Non-Color"
+    img.alpha_mode = "CHANNEL_PACKED"          # alpha is data, not coverage
+    return json.load(open(mp)), img
+
+
+def build_ground_group(meta, img, name="PL Ground Colour", interp="Cubic"):
+    """Equirectangular lookup (bare-ground colour, or land detail in R)."""
+    g, gi, go = new_group(name, [("Direction", "NodeSocketVector", (1, 0, 0))],
+                          [("Color", "NodeSocketColor", None), ("Alpha", "NodeSocketFloat", None)])
+    b = NB(g)
+    W, H, pad = meta["width"], meta["height"], meta["pad"]
+    d = b.vmath("NORMALIZE", gi.outputs["Direction"])
+    x, y, z = b.sep(d)
+    lon = b.math("DEGREES", b.math("ARCTAN2", y, x))
+    lat = b.math("DEGREES", b.math("ARCSINE", b.clamp(z, -1.0, 1.0)))
+    px = b.add(b.mul(b.div(b.add(lon, 180.0), 360.0), W), pad)
+    py = b.add(b.mul(b.div(b.sub(90.0, lat), 180.0), H), pad)
+    uv = b.comb(b.div(px, W + 2 * pad), b.sub(1.0, b.div(py, H + 2 * pad)), 0.0)
+    tex = b.node("ShaderNodeTexImage", interpolation=interp, extension="EXTEND")
+    tex.image = img
+    b.feed(tex.inputs["Vector"], uv)
+    b.t.links.new(tex.outputs["Color"], go.inputs["Color"])
+    b.t.links.new(tex.outputs["Alpha"], go.inputs["Alpha"])
+    return g
+
+
+def build_climate_group(meta, imgs):
+    """
+    PL Climate: samples the climate atlases at a direction and time (ka),
+    blending the two nearest 1 kyr frames.  Equirectangular 0.5 deg frames
+    with wrapped / clamped borders, so lookups are seamless across the
+    antimeridian.  Outputs the continuous look values.
+    """
+    g, gi, go = new_group(
+        "PL Climate",
+        [("Direction", "NodeSocketVector", (1, 0, 0)), ("Time ka", "NodeSocketFloat", 0.0),
+         ("Warp deg", "NodeSocketFloat", 0.6)],
+        [("Cover", "NodeSocketFloat", None), ("Tree", "NodeSocketFloat", None),
+         ("Cold", "NodeSocketFloat", None), ("Ice", "NodeSocketFloat", None),
+         ("Wet", "NodeSocketFloat", None), ("Mean temperature C", "NodeSocketFloat", None),
+         ("Biome colour", "NodeSocketColor", None),
+         ("Vegetation colour", "NodeSocketColor", None), ("Bare fraction", "NodeSocketFloat", None),
+         ("Cell height m", "NodeSocketFloat", None)])
+    b = NB(g)
+    W, H, pad = meta["frame_w"], meta["frame_h"], meta["pad"]
+    cols, rows = meta["cols"], meta["rows"]
+    fw, fh = W + 2 * pad, H + 2 * pad
+    AW, AH = cols * fw, rows * fh
+    res = meta["res_deg"]
+    d = b.vmath("NORMALIZE", gi.outputs["Direction"])
+    x, y, z = b.sep(d)
+    lon = b.math("DEGREES", b.math("ARCTAN2", y, x))
+    lat = b.math("DEGREES", b.math("ARCSINE", b.clamp(z, -1.0, 1.0)))
+    # Break up the 0.5 degree grid: warp the lookup with fractal noise, so
+    # biome boundaries become irregular, natural-looking edges (scale from
+    # ~25 to ~300 km) instead of stair-steps along cell edges.
+    warp = gi.outputs["Warp deg"]
+    for idx, off in ((0, (0.0, 0.0, 0.0)), (1, (17.3, -5.1, 9.7))):
+        nz = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+        nz.inputs["Scale"].default_value = 22.0
+        nz.inputs["Detail"].default_value = 6.0
+        nz.inputs["Roughness"].default_value = 0.6
+        b.feed(nz.inputs["Vector"], b.vmath("ADD", d, off))
+        w = b.mul(b.sub(nz.outputs["Fac"], 0.5), b.mul(warp, 3.0))
+        if idx == 0:
+            lon = b.add(lon, b.div(w, b.math("MAXIMUM", b.math("COSINE", b.math("RADIANS", lat)), 0.2)))
+        else:
+            lat = b.add(lat, w)
+    u = b.add(b.div(b.add(lon, 180.0), res), pad)
+    v = b.add(b.div(b.sub(90.0, lat), res), pad)
+    t = b.clamp(gi.outputs["Time ka"], 0.0, meta["frames"] - 1.0001)
+    i0 = b.floor(t)
+    f = b.sub(t, i0)
+    outs = {}
+    for k in [k for k in ("A", "B", "C", "D") if k in imgs]:
+        samples = []
+        for di in (0.0, 1.0):
+            i = b.add(i0, di)
+            r = b.floor(b.div(i, cols))
+            c = b.sub(i, b.mul(r, cols))
+            px = b.add(b.mul(c, fw), u)
+            py = b.add(b.mul(r, fh), v)
+            uv = b.comb(b.div(px, AW), b.sub(1.0, b.div(py, AH)), 0.0)
+            tex = b.node("ShaderNodeTexImage", interpolation="Cubic", extension="EXTEND")
+            tex.image = imgs[k]
+            b.feed(tex.inputs["Vector"], uv)
+            samples.append(tex)
+        # colour channels and alpha, blended in time
+        rgb = b.node("ShaderNodeMix", data_type="RGBA")
+        b.feed(rgb.inputs["Factor"], f)
+        b.feed(rgb.inputs[6], samples[0].outputs["Color"])
+        b.feed(rgb.inputs[7], samples[1].outputs["Color"])
+        sp = b.node("ShaderNodeSeparateColor")
+        b.feed(sp.inputs[0], rgb.outputs[2])
+        alpha = b.add(samples[0].outputs["Alpha"],
+                      b.mul(f, b.sub(samples[1].outputs["Alpha"], samples[0].outputs["Alpha"])))
+        outs[k] = (sp.outputs[0], sp.outputs[1], sp.outputs[2], alpha)
+        if k == "C":
+            b.t.links.new(rgb.outputs[2], go.inputs["Biome colour"])
+        if k == "D":
+            b.t.links.new(rgb.outputs[2], go.inputs["Vegetation colour"])
+            b.t.links.new(alpha, go.inputs["Bare fraction"])
+    A, B = outs["A"], outs["B"]
+    for name, sock in (("Cover", A[0]), ("Tree", A[1]), ("Cold", A[2]), ("Ice", A[3]),
+                       ("Wet", B[0]), ("Mean temperature C", b.mul(B[1], 40.0)),
+                       ("Cell height m", b.mul(B[3], 1000.0) if "km" in meta.get("B_alpha", "")
+                        else -1.0e4)):
+        b.t.links.new(sock, go.inputs[name])
+    return g
+
+
+# Ice sheets and snowfields as seen from orbit (Greenland and Antarctica in
+# Blue Marble read about sRGB 205-220, slightly blue): kept below white so
+# the surface shading still shows under the overhead sun plus skylight.
+ICE_RGB = (0.60, 0.64, 0.70)
+
+
+def build_land_cover_group():
+    """
+    PL Land Cover: land colour as seen from orbit, from the continuous
+    climate look values.  One global rule set (no regional edits):
+      soil   arid red-tan to humid dark brown, by rainfall
+      grass  dry straw to green, by rainfall; tundra brown-grey when cold
+      trees  tropical / temperate green to dark boreal, by cold
+      colour = soil, covered by vegetation (grass or trees) as leaf cover rises
+    then bare rock with height, land ice, and the snowline.  Real
+    landforms (GEBCO relief and slope) break up the 0.5 deg climate cells;
+    an optional procedural mottle (pl_land_mottle, off by default) remains.
+    All colours are linear RGB, set from satellite views of today's biomes.
+    """
+    g, gi, go = new_group(
+        "PL Land Cover",
+        [("Cover", "NodeSocketFloat", 0.0), ("Tree", "NodeSocketFloat", 0.0),
+         ("Cold", "NodeSocketFloat", 0.0), ("Ice", "NodeSocketFloat", 0.0),
+         ("Wet", "NodeSocketFloat", 0.0), ("Height above sea m", "NodeSocketFloat", 0.0),
+         ("Position", "NodeSocketVector", (0, 0, 0)),
+         ("Latitude deg", "NodeSocketFloat", 0.0),
+         ("Slope", "NodeSocketFloat", 0.0),
+         ("Relief m", "NodeSocketFloat", 0.0),
+         ("Basin depth m", "NodeSocketFloat", -1000.0),
+         ("Mean temperature C", "NodeSocketFloat", 10.0),
+         ("Cell height m", "NodeSocketFloat", -1.0e4),
+         ("Biome colour", "NodeSocketColor", (0.2, 0.15, 0.08, 1.0))],
+        [("Color", "NodeSocketColor", None)])
+    b = NB(g)
+    noise = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+    b.feed(noise.inputs["Vector"], gi.outputs["Position"])
+    noise.inputs["Scale"].default_value = 45.0        # features ~150 km on the 6.37-unit globe
+    noise.inputs["Detail"].default_value = 8.0
+    noise.inputs["Roughness"].default_value = 0.6
+    fine = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+    b.feed(fine.inputs["Vector"], gi.outputs["Position"])
+    fine.inputs["Scale"].default_value = 900.0       # ~7 km patches: scrub, pans, dune fields
+    fine.inputs["Detail"].default_value = 6.0
+    fine.inputs["Roughness"].default_value = 0.7
+    mottle = b.add(b.sub(noise.outputs["Fac"], 0.5), b.mul(b.sub(fine.outputs["Fac"], 0.5), 0.8))
+    amt = b.attr("pl_land_mottle")
+    # local relief (height above the ~7 km regional mean, from GEBCO):
+    # hollows and valleys collect water (greener, alluvial), ridges are drier
+    # and rockier.  Data-driven, so the pattern follows real landforms.
+    relief = gi.outputs["Relief m"]
+    lf = b.attr("pl_landform_strength")
+    hollow = b.mul(b.maprange(relief, 0.0, -120.0, 0.0, 1.0, smooth=True), lf)
+    ridge = b.mul(b.maprange(relief, 0.0, 250.0, 0.0, 1.0, smooth=True), lf)
+    wet = b.clamp(b.add(b.add(gi.outputs["Wet"], b.mul(mottle, b.mul(amt, 0.6))),
+                        b.sub(b.mul(hollow, 0.25), b.mul(ridge, 0.15))), 0.0, 1.0)
+    cover = b.clamp(b.add(b.add(gi.outputs["Cover"], b.mul(mottle, amt)),
+                          b.sub(b.mul(hollow, 0.15), b.mul(ridge, 0.2))), 0.0, 1.0)
+    cold = gi.outputs["Cold"]
+    # Base colour: each vegetation type's colour as seen from orbit, from
+    # the climate layer (BIOME_RGB in build_climate_layers.py, calibrated
+    # against true-colour satellite imagery), blended smoothly in space
+    # and time.
+    land = gi.outputs["Biome colour"]
+    # overall greenness: shift vegetated ground towards green or brown
+    gshift = b.mul(b.sub(b.attr("pl_land_greenness"), 1.0), cover)
+    gtint = b.node("ShaderNodeCombineColor")
+    for sock, k in zip(gtint.inputs, (-0.35, 0.30, -0.35)):
+        b.feed(sock, b.add(1.0, b.mul(gshift, k)))
+    land = b.mixc(1.0, land, gtint.outputs[0])
+    land.node.blend_type = "MULTIPLY"
+    # soil redness: 1 = calibrated red sand, lower = paler, yellower soils
+    pale = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+    b.feed(pale.inputs["Factor"], 1.0)
+    b.feed(pale.inputs[6], land)
+    b.feed(pale.inputs[7], (1.0, 1.45, 1.8))
+    land = b.mixc(b.mul(b.sub(1.0, b.attr("pl_soil_redness")), b.sub(1.0, cover)), land, pale.outputs[2])
+    # landforms: hollows in dry country are pale pans and alluvium (the
+    # cream Lake Eyre basin and its channels); in wet country they are
+    # darker, denser vegetation along rivers
+    dry = b.sub(1.0, wet)
+    # vegetation hides bare landform colours: none under closed forest
+    open_ground = b.maprange(cover, 0.65, 0.25, 0.0, 1.0, smooth=True)
+    land = b.mixc(b.mul(b.mul(b.mul(hollow, dry), 0.7), open_ground), land, (0.50, 0.40, 0.26))
+    # closed basins on land (endorheic sumps such as Lake Eyre, from the
+    # flood-level layer: depth below the basin's spill level).  In dry
+    # country their floors are pale salt and clay pans, palest at the
+    # bottom; in wet country they are left to the vegetation.
+    pan = b.mul(b.mul(b.maprange(gi.outputs["Basin depth m"], 1.0, 25.0, 0.0, 1.0, smooth=True),
+                      b.maprange(wet, 0.55, 0.25, 0.0, 1.0, smooth=True)), lf)
+    # With the Blue Marble ground, only where the real ground is pale (true
+    # playas such as Kati Thanda); a large dry depression with ordinary
+    # steppe ground (the Caspian lowland) is not painted as salt.
+    bc = gi.outputs["Biome colour"]
+    bsep = b.node("ShaderNodeSeparateColor")
+    b.feed(bsep.inputs[0], bc)
+    lum = b.add(b.add(b.mul(bsep.outputs[0], 0.3), b.mul(bsep.outputs[1], 0.6)), b.mul(bsep.outputs[2], 0.1))
+    pale = b.maprange(lum, 0.17, 0.28, 0.0, 1.0, smooth=True)
+    ug = b.attr("pl_use_ground_colour")
+    pan = b.mul(pan, b.add(b.mul(ug, pale), b.sub(1.0, ug)))
+    # salt and clay crust: organic tonal variation (crust, damp patches,
+    # wind streaks) at ~1-20 km; the terrain shading stays
+    pn = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+    b.feed(pn.inputs["Vector"], gi.outputs["Position"])
+    pn.inputs["Scale"].default_value = 1500.0
+    pn.inputs["Detail"].default_value = 8.0
+    pn.inputs["Roughness"].default_value = 0.65
+    pn.inputs["Distortion"].default_value = 0.4
+    pt = b.add(0.82, b.mul(pn.outputs["Fac"], 0.4))
+    damp = b.maprange(pn.outputs["Fac"], 0.35, 0.25, 0.0, 1.0, smooth=True)
+    crust = b.mixc(b.mul(damp, 0.5), b.comb(b.mul(pt, 0.64), b.mul(pt, 0.55), b.mul(pt, 0.40)), (0.30, 0.27, 0.22))
+    land = b.mixc(b.mul(pan, 0.85), land, crust)
+    dark = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+    b.feed(dark.inputs["Factor"], 1.0)
+    b.feed(dark.inputs[6], land)
+    b.feed(dark.inputs[7], (0.6, 0.75, 0.6))
+    land = b.mixc(b.mul(b.mul(hollow, wet), 0.5), land, dark.outputs[2])
+    h = gi.outputs["Height above sea m"]
+    # bare rock with height and on steep slopes (slope from the displaced
+    # GEBCO surface, so it holds full resolution)
+    rock = b.mx(b.mx(b.maprange(h, 4000.0, 6000.0, 0.0, 1.0, smooth=True),
+                     b.maprange(gi.outputs["Slope"], 0.12, 0.45, 0.0, 1.0, smooth=True)),
+                b.mul(ridge, 0.5))
+    # bare rock shows only where vegetation is open (or above the tree line)
+    rock_vis = b.mx(open_ground, b.maprange(h, 3500.0, 4500.0, 0.0, 1.0, smooth=True))
+    land = b.mixc(b.mul(rock, rock_vis), land, (0.13, 0.10, 0.08))   # dark rocky ranges
+    # permanent snow from the climate: the cell's mean annual temperature,
+    # cooled at 6.5 C/km for ground above the regional mean, so peaks carry
+    # snow but cold, dry plateaus (Tibet) stay bare.  Snow where it is
+    # colder than about -6 C, fully by -10 C.
+    # With the cell's mean land height (climate layers built with --elev),
+    # temperature is moved to each point's own GEBCO height, so snow
+    # follows the real ridges; otherwise fall back to local relief.
+    zc = gi.outputs["Cell height m"]
+    has_zc = b.math("GREATER_THAN", zc, -5000.0)
+    above = b.add(b.mul(has_zc, b.sub(h, zc)),
+                  b.mul(b.sub(1.0, has_zc), b.math("MAXIMUM", relief, 0.0)))
+    t_loc = b.sub(gi.outputs["Mean temperature C"], b.mul(above, 0.0065))
+    snow = b.maprange(t_loc, -5.0, -10.0, 0.0, 1.0, smooth=True)
+    # Beyer's land-ice cells are 55 km wide: keep their ice only where the
+    # point itself is cold enough (ice sheets yes, warm valleys between
+    # Himalayan glaciers no), so ice follows the terrain too
+    # Ice sheets (Beyer / ICE-6G extent) stay ice even where the margin is
+    # near 0 C (Ireland, Wales at the LGM); only ground well below its cell's
+    # mean height (deep valleys between mountain glaciers) is left bare.
+    ice_keep = b.mx(b.maprange(above, -800.0, -300.0, 0.0, 1.0, smooth=True),
+                    b.maprange(t_loc, 0.0, -5.0, 0.0, 1.0, smooth=True))
+    # Beyer's ice is a 55 km cell field blended through time, so its margin
+    # is a broad blurry ramp with cell-shaped steps.  Turn it into a margin:
+    # threshold the fraction at 0.5, shifted by local relief (ice holds on
+    # higher ground and retreats first from hollows and valleys) and by
+    # broad noise (lobes), over a narrow band.  Where Beyer is fully ice or
+    # fully free, nothing changes.
+    ice_f = b.add(b.add(gi.outputs["Ice"], b.mul(b.clamp(b.div(relief, 400.0), -1.0, 1.0), 0.15)),
+                  b.add(b.mul(b.sub(noise.outputs["Fac"], 0.5), 0.45),
+                        b.mul(b.sub(fine.outputs["Fac"], 0.5), 0.25)))
+    ice_f = b.maprange(ice_f, 0.42, 0.58, 0.0, 1.0, smooth=True)
+    ice = b.mul(ice_f, ice_keep)
+    # gentle broad tone on ice and snow (wind-packed and blue-ice areas,
+    # ~100 km), so a sheet does not read as flat paint; bed relief under
+    # the ice is not used
+    it = b.add(0.92, b.mul(noise.outputs["Fac"], 0.16))
+    ice_col = b.comb(b.mul(it, ICE_RGB[0]), b.mul(it, ICE_RGB[1]), b.mul(b.sqrt(it) if hasattr(b, "sqrt") else it, ICE_RGB[2]))
+    land = b.mixc(b.mx(snow, ice), land, ice_col)
+    b.t.links.new(land, go.inputs["Color"])
+    return g
 
 
 def build_material(elev_img, elev_meta, seabed_ao=False):
@@ -706,10 +1065,124 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     b.feed(col.inputs["Land"], pal.outputs["Land"])
 
     base = col.outputs["Color"]
-    lake, lake_depth = possible_lake_factor(b, P, band, elev.outputs["Value"], pal.outputs["Land"])
+    if "PL Climate" in bpy.data.node_groups:
+        clim = b.node("ShaderNodeGroup", label="Climate (Beyer 2020)")
+        clim.node_tree = bpy.data.node_groups["PL Climate"]
+        b.feed(clim.inputs["Direction"], P)
+        b.feed(clim.inputs["Time ka"], b.attr("pl_time_ka"))
+        b.feed(clim.inputs["Warp deg"], b.attr("pl_climate_warp_deg"))
+        lc = b.node("ShaderNodeGroup", label="Land cover")
+        lc.node_tree = bpy.data.node_groups.get("PL Land Cover") or build_land_cover_group()
+        for nm in ("Cover", "Tree", "Cold", "Ice", "Wet", "Biome colour", "Mean temperature C", "Cell height m"):
+            b.feed(lc.inputs[nm], clim.outputs[nm])
+        if "PL Ground Colour" in bpy.data.node_groups and "PL_climate_D" in bpy.data.images:
+            # true ground colour (Blue Marble bare ground) under each age's
+            # vegetation: vegetation share + ground x bare fraction
+            gc = b.node("ShaderNodeGroup", label="Ground colour (Blue Marble)")
+            gc.node_tree = bpy.data.node_groups["PL Ground Colour"]
+            b.feed(gc.inputs["Direction"], P)
+            # Under vegetation, Blue Marble "ground" is estimated (filled or
+            # unmixed) and can come out too bright; there use the darker of
+            # it and the vegetation type's own calibrated ground colour,
+            # recovered as (biome colour - vegetation share) / bare fraction.
+            # In open country (deserts) the Blue Marble colour is used as is.
+            bare0 = clim.outputs["Bare fraction"]
+            own = b.vmath("DIVIDE", b.vmath("SUBTRACT", clim.outputs["Biome colour"], clim.outputs["Vegetation colour"]),
+                          b.comb(b.math("MAXIMUM", bare0, 0.05), b.math("MAXIMUM", bare0, 0.05),
+                                 b.math("MAXIMUM", bare0, 0.05)))
+            darker = b.vmath("MINIMUM", gc.outputs["Color"], b.vmath("MAXIMUM", own, (0.01, 0.01, 0.01)))
+            gsel = b.node("ShaderNodeMix", data_type="RGBA")
+            b.feed(gsel.inputs["Factor"], b.maprange(bare0, 0.75, 0.35, 0.0, 1.0, smooth=True))
+            b.feed(gsel.inputs[6], gc.outputs["Color"])
+            b.feed(gsel.inputs[7], darker)
+            under = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+            b.feed(under.inputs["Factor"], 1.0)
+            b.feed(under.inputs[6], gsel.outputs[2])
+            # humid soils are darker (moisture, organic matter): the ground
+            # seen between plants darkens by up to 40% with rainfall
+            bf = b.mul(clim.outputs["Bare fraction"], b.sub(1.0, b.mul(clim.outputs["Wet"], 0.4)))
+            b.feed(under.inputs[7], b.comb(bf, bf, bf))
+            tot = b.node("ShaderNodeMix", data_type="RGBA", blend_type="ADD")
+            b.feed(tot.inputs["Factor"], 1.0)
+            b.feed(tot.inputs[6], clim.outputs["Vegetation colour"])
+            b.feed(tot.inputs[7], under.outputs[2])
+            b.feed(lc.inputs["Biome colour"],
+                   b.mixc(b.attr("pl_use_ground_colour"), clim.outputs["Biome colour"], tot.outputs[2]))
+        b.feed(lc.inputs["Height above sea m"], pal.outputs["Height above sea m"])
+        b.feed(lc.inputs["Position"], P)
+        b.feed(lc.inputs["Latitude deg"], pal.outputs["Latitude deg"])
+        rad = b.node("ShaderNodeVectorTransform", vector_type="NORMAL", convert_from="OBJECT", convert_to="WORLD")
+        b.feed(rad.inputs[0], P)
+        geo_n = b.node("ShaderNodeNewGeometry")
+        slope = b.sub(1.0, b.vmath("DOT_PRODUCT", geo_n.outputs["Normal"], b.vmath("NORMALIZE", rad.outputs[0])))
+        b.feed(lc.inputs["Slope"], slope)
+        if "PL Elevation Smooth" in bpy.data.node_groups:
+            es = b.node("ShaderNodeGroup", label="Regional mean elevation")
+            es.node_tree = bpy.data.node_groups["PL Elevation Smooth"]
+            b.feed(es.inputs["Direction"], P)
+            b.feed(es.inputs["Band"], band)
+            b.feed(lc.inputs["Relief m"], b.sub(elev.outputs["Value"], es.outputs["Value"]))
+        b.feed(lc.inputs["Basin depth m"], b.sub(flood_level_socket(b, P, band), elev.outputs["Value"]))
+        # keep the stage-1 coast band and snowline on top: blend the climate
+        # colour in where it is land, scaled by pl_use_climate
+        k = b.mul(pal.outputs["Land"], b.attr("pl_use_climate"))
+        coast_snow = col.outputs["Color"]
+        land_col = lc.outputs["Color"]
+        if "PL Land Detail" in bpy.data.node_groups:
+            # fine brightness texture: today's land its own, the exposed
+            # shelf borrowed from climate-analogue land (build_land_detail.py)
+            ld = b.node("ShaderNodeGroup", label="Land detail")
+            ld.node_tree = bpy.data.node_groups["PL Land Detail"]
+            b.feed(ld.inputs["Direction"], P)
+            sep = b.node("ShaderNodeSeparateColor")
+            b.feed(sep.inputs[0], ld.outputs["Color"])
+            st = b.attr("pl_land_detail")
+            # R: fine brightness detail.  G, B, A: broad (15-150 km) colour
+            # variation borrowed for the exposed shelf, shown where the
+            # ground shows between plants
+            bare = clim.outputs["Bare fraction"] if "PL_climate_D" in bpy.data.images else 1.0
+            sb = b.mul(st, b.add(0.4, b.mul(bare, 0.6)))   # strongest where ground shows
+            fr = b.math("EXPONENT", b.add(b.mul(sep.outputs[0], st), b.mul(sep.outputs[1], sb)))
+            fg = b.math("EXPONENT", b.add(b.mul(sep.outputs[0], st), b.mul(sep.outputs[2], sb)))
+            fb = b.math("EXPONENT", b.add(b.mul(sep.outputs[0], st), b.mul(ld.outputs["Alpha"], sb)))
+            mul = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+            b.feed(mul.inputs["Factor"], 1.0)
+            b.feed(mul.inputs[6], land_col)
+            b.feed(mul.inputs[7], b.comb(fr, fg, fb))
+            land_col = mul.outputs[2]
+        base = b.mixc(k, coast_snow, land_col)
+    # (no Land gate: a cut-off basin is land by definition, and the lake level
+    # feeds back into the surface group, so it must not depend on it)
+    lake, lake_depth, lake_lvl = possible_lake_factor(b, P, band, elev.outputs["Value"], 1.0)
+    no_ice = (b.maprange(clim.outputs["Ice"], 0.2, 0.6, 1.0, 0.0, smooth=True)
+              if "PL Climate" in bpy.data.node_groups else 1.0)
+    if lake is not None:
+        # no modelled lakes under an ice sheet (e.g. the Baltic at the LGM)
+        lake = b.mul(lake, no_ice)
+    gia = b.attr("pl_gia_uniform_m")
+    if lake is not None:
+        lake_lvl = b.add(lake_lvl, gia)
+    # present-day lakes (Caspian, Baikal, ...): today's outline and level at
+    # every age, except under ice
+    plv = present_lake_level(b, P)
+    if plv is not None:
+        inside = b.math("GREATER_THAN", plv, -5000.0)
+        # full cover right up to today's shore (no soft rim fade), so very
+        # shallow parts such as the northern Caspian still read as water
+        pdepth = b.mx(b.sub(plv, elev.outputs["Value"]), b.attr("pl_modelled_water_edge_m"))
+        pamt = b.mul(b.mul(inside, no_ice), b.attr("pl_show_present_lakes"))
+        plvl = b.add(plv, gia)
+        if lake is None:
+            lake, lake_depth, lake_lvl = pamt, pdepth, plvl
+        else:
+            use_p = b.math("GREATER_THAN", pamt, lake)
+            lake_depth = b.add(b.mul(use_p, pdepth), b.mul(b.sub(1.0, use_p), lake_depth))
+            lake_lvl = b.add(b.mul(use_p, plvl), b.mul(b.sub(1.0, use_p), lake_lvl))
+            lake = b.mx(lake, pamt)
     cover = None
     if lake is not None:
-        base, cover = modelled_water(b, base, lake, lake_depth)
+        b.feed(pal.inputs["Lake level m"], b.add(b.mul(lake, b.add(lake_lvl, 1.0e5)), -1.0e5))
+        base, cover = modelled_water(b, base, lake, lake_depth, P)
     if seabed_ao:
         # Optional occlusion on the seafloor (after John's flat-plane set-up):
         # hollows and channels darken, which reads well through shallow water.
@@ -725,6 +1198,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     bsdf = b.node("ShaderNodeBsdfPrincipled")
     b.feed(bsdf.inputs["Base Color"], base)
     b.feed(bsdf.inputs["Roughness"], col.outputs["Roughness"])
+    bsdf.inputs["Specular IOR Level"].default_value = 0.04   # land is nearly matte from orbit: a stronger sheen greys out dark forest
     if cover is not None:
         # water lies flat and is smoother: shade it with the sphere's normal
         # (no hillshade of the floor beneath) and a lower roughness
@@ -741,6 +1215,9 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         nn = b.node("ShaderNodeVectorMath", operation="NORMALIZE")
         b.feed(nn.inputs[0], nm.outputs[1])
         b.feed(bsdf.inputs["Normal"], nn.outputs["Vector"])
+        # a calm shallow lake does glint, but at the globe's sun angle that
+        # blows out to white specks: damp the specular on modelled water
+        b.feed(bsdf.inputs["Specular IOR Level"], b.add(0.04, b.mul(cover, 0.02)))
     out = b.node("ShaderNodeOutputMaterial")
     b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
@@ -765,6 +1242,16 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
 # ----------------------------------------------------------------------------
 
 SCENE_PROPS = {
+    "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
+    "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
+    "pl_soil_redness": (1.0, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),
+    "pl_landform_strength": (1.0, 0.0, 3.0, "How strongly GEBCO landforms show: greener hollows, rockier ridges"),
+    "pl_show_present_lakes": (1.0, 0.0, 1.0, "Draw large present-day lakes (Caspian etc.) at today's level at every age"),
+    "pl_modelled_water_depth_m": (30.0, 1.0, 500.0, "Depth over which lake water darkens (m)"),
+    "pl_land_detail": (0.0, 0.0, 2.0, "Fine land texture (Blue Marble detail; borrowed on the exposed shelf); 0 = off"),
+    "pl_use_ground_colour": (1.0, 0.0, 1.0, "Bare-ground colour from Blue Marble (1) or one colour per vegetation type (0)"),
+    "pl_climate_warp_deg": (0.6, 0.0, 3.0, "Irregular edges between vegetation zones (degrees of warp; 0 = raw 0.5 degree cells)"),
+    "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
     # name: (default, min, max, description)
     "pl_time_ka": (0.0, 0.0, 1000.0, "Time before present (ka)"),
     "pl_sea_level_m": (0.0, -200.0, 50.0, "Sea level relative to present (m)"),
@@ -779,10 +1266,10 @@ SCENE_PROPS = {
     "pl_modelled_water_style": (0.0, 0.0, 1.0, "Modelled water (possible lakes, later rivers): 0 = realistic as from space, 1 = flat map tint"),
     "pl_modelled_water_opacity": (1.0, 0.0, 1.0, "Realistic style: how fully the water hides the ground"),
     "pl_modelled_water_edge_m": (2.0, 0.0, 50.0, "Realistic style: soft shoreline, faded in over this many metres below the rim"),
-    "pl_modelled_water_roughness": (0.25, 0.0, 1.0, "Realistic style: surface roughness of the water"),
-    "pl_modelled_water_red": (0.075, 0.0, 1.0, "Realistic modelled water colour (linear), red: turbid olive"),
-    "pl_modelled_water_green": (0.100, 0.0, 1.0, "Realistic modelled water colour (linear), green"),
-    "pl_modelled_water_blue": (0.070, 0.0, 1.0, "Realistic modelled water colour (linear), blue"),
+    "pl_modelled_water_roughness": (0.6, 0.0, 1.0, "Realistic style: surface roughness of the water"),
+    "pl_modelled_water_red": (0.038, 0.0, 1.0, "Realistic modelled water colour (linear), red: turbid olive"),
+    "pl_modelled_water_green": (0.050, 0.0, 1.0, "Realistic modelled water colour (linear), green"),
+    "pl_modelled_water_blue": (0.035, 0.0, 1.0, "Realistic modelled water colour (linear), blue"),
     "pl_modelled_water_map_red": (0.10, 0.0, 1.0, "Map style tint, red"),
     "pl_modelled_water_map_green": (0.18, 0.0, 1.0, "Map style tint, green"),
     "pl_modelled_water_map_blue": (0.24, 0.0, 1.0, "Map style tint, blue"),
@@ -894,17 +1381,30 @@ def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens
     if sun is None:
         sun = bpy.data.objects.new("PL_Sun", bpy.data.lights.new("PL_Sun", "SUN"))
         scene.collection.objects.link(sun)
-    sun.data.energy = 4.0
+    sun.data.energy = math.pi     # an albedo of x shows as x with the sun overhead
     sun.data.angle = math.radians(0.53)
     sun.location = latlon_vec(sun_lat, sun_lon, 30.0)
     aim(sun)
     world = scene.world or bpy.data.worlds.new("PL_World")
     scene.world = world
     world.use_nodes = True
-    bg = world.node_tree.nodes.get("Background")
-    if bg:
-        bg.inputs["Color"].default_value = (0.002, 0.003, 0.006, 1)
-        bg.inputs["Strength"].default_value = 1.0
+    # Space looks black to the camera, but the ground also gets soft blue
+    # skylight (about 14% of the sun), so shadowed slopes are dark, not
+    # solid black specks.
+    nt = world.node_tree
+    nt.nodes.clear()
+    space = nt.nodes.new("ShaderNodeBackground")
+    space.inputs["Color"].default_value = (0.002, 0.003, 0.006, 1)
+    sky = nt.nodes.new("ShaderNodeBackground")
+    sky.inputs["Color"].default_value = (0.45, 0.6, 0.85, 1)
+    sky.inputs["Strength"].default_value = 0.45
+    lp = nt.nodes.new("ShaderNodeLightPath")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    nt.links.new(sky.outputs["Background"], mix.inputs[1])
+    nt.links.new(space.outputs["Background"], mix.inputs[2])
+    wo = nt.nodes.new("ShaderNodeOutputWorld")
+    nt.links.new(mix.outputs["Shader"], wo.inputs["Surface"])
 
 
 def configure_render(scene, device, samples, res, dicing_px, use_cache):
@@ -918,7 +1418,9 @@ def configure_render(scene, device, samples, res, dicing_px, use_cache):
     scene.render.resolution_x, scene.render.resolution_y = res
     scene.render.use_texture_cache = use_cache
     scene.render.use_auto_generate_texture_cache = use_cache
-    scene.view_settings.view_transform = "AgX"
+    # Standard (sRGB) like satellite true-colour products, so the calibrated
+    # albedos show as their measured colours
+    scene.view_settings.view_transform = "Standard"
     if device != "CPU":
         prefs = bpy.context.preferences.addons["cycles"].preferences
         prefs.compute_device_type = device
@@ -1095,7 +1597,9 @@ def main(argv):
     ap.add_argument("--look", type=float, nargs=2, default=(-12.0, 130.0), metavar=("LAT", "LON"))
     ap.add_argument("--alt-km", type=float, default=14000.0)
     ap.add_argument("--lens", type=float, default=50.0)
-    ap.add_argument("--sun", type=float, nargs=2, default=(5.0, 100.0), metavar=("LAT", "LON"))
+    ap.add_argument("--sun", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
+                    help="sub-solar point; default ~10 deg north-west of --look, so the view is lit "
+                         "nearly overhead like a satellite mosaic")
     ap.add_argument("--device", default="CPU", choices=["CPU", "OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"])
     ap.add_argument("--samples", type=int, default=64)
     ap.add_argument("--res", type=int, nargs=2, default=(1920, 1080))
@@ -1117,6 +1621,13 @@ def main(argv):
     if a.fresh:
         bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
+    # Blender's start-up Cube, Light and Camera: at this scale (1 unit =
+    # 1000 km) the 1000 W start-up point light sits just above Europe and
+    # makes a yellow-white glare there, so remove them.
+    for nm, kind in (("Cube", "MESH"), ("Light", "LIGHT"), ("Camera", "CAMERA")):
+        ob = bpy.data.objects.get(nm)
+        if ob is not None and ob.type == kind:
+            bpy.data.objects.remove(ob, do_unlink=True)
     tiles = os.path.abspath(a.tiles)
     elev_img, elev_meta = load_udim(tiles, f"elev_{a.level}")
     flood_stem = next((f"flood_{lv}" for lv in (a.level, "L1", "L2")
@@ -1130,6 +1641,42 @@ def main(argv):
         if "PL Flood Level" in bpy.data.node_groups:
             bpy.data.node_groups.remove(bpy.data.node_groups["PL Flood Level"])
         print("no flood_*.json in the tiles folder: closed basins below sea level will show as water")
+    if "PL Climate" in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups["PL Climate"])
+    if "PL Elevation Smooth" in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups["PL Elevation Smooth"])
+    smooth_stem = next((f"elev_{lv}" for lv in ("L2", "S") if lv != a.level
+                        and os.path.exists(os.path.join(tiles, f"elev_{lv}.json"))), None)
+    if smooth_stem:
+        simg, smeta = load_udim(tiles, smooth_stem)
+        build_lookup_group("PL Elevation Smooth", simg, smeta)
+        print("regional mean elevation from", smooth_stem)
+    clim = load_climate(tiles)
+    if clim:
+        build_climate_group(*clim)
+        print("using climate layers", clim[0]["source"])
+        if "PL Ground Colour" in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups["PL Ground Colour"])
+        ground = load_ground_colour(tiles)
+        if ground and "D" in clim[1]:
+            build_ground_group(*ground)
+            print("using ground colour", ground[0]["source"])
+        if "PL Land Detail" in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups["PL Land Detail"])
+        if "PL Present Lakes" in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups["PL Present Lakes"])
+        mp = os.path.join(tiles, "present_lakes.json")
+        if os.path.exists(mp) and os.path.exists(os.path.join(tiles, "present_lakes.exr")):
+            pimg = bpy.data.images.load(os.path.join(tiles, "present_lakes.exr"), check_existing=True)
+            pimg.name = "PL_present_lakes"
+            pimg.colorspace_settings.name = "Non-Color"
+            pmeta = json.load(open(mp))
+            build_ground_group(pmeta, pimg, name="PL Present Lakes", interp="Linear")
+            print("using present-day lakes", pmeta["source"])
+        detail = load_land_detail(tiles)
+        if detail:
+            build_ground_group(*detail, name="PL Land Detail")
+            print("using land detail", detail[0]["source"])
     lakes_stem = next((f"lakes_{lv}" for lv in (a.level, "L1", "L2")
                        if os.path.exists(os.path.join(tiles, f"lakes_{lv}.json"))), None)
     if "PL Possible Lakes" in bpy.data.node_groups:
@@ -1191,7 +1738,8 @@ def main(argv):
     else:
         scene["pl_flat_sea"] = 1.0
 
-    setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, a.sun[0], a.sun[1], a.lens)
+    sun = a.sun or (min(a.look[0] + 6.0, 80.0), a.look[1] - 8.0)
+    setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, sun[0], sun[1], a.lens)
     configure_render(scene, a.device, a.samples, a.res, a.dicing_px, a.texture_cache)
     if not a.no_label:
         add_time_label(scene, scene.camera, a.res)

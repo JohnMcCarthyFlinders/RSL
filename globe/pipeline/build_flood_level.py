@@ -215,6 +215,10 @@ def possible_lakes(F, z, closed, path, min_km2, lowest_m=-200.0):
     print(f"wrote {path} and {area_path}")
 
 
+CHECK_SEAS = [("Sea of Azov", 46.0, 36.5), ("Sea of Marmara", 40.8, 28.0), ("Black Sea", 43.0, 34.0),
+              ("Baltic Sea", 58.0, 20.0), ("Red Sea", 20.0, 38.5), ("Persian Gulf", 27.0, 51.0)]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src", help="global GEBCO .npy from gebco_source.py")
@@ -236,6 +240,19 @@ def main(argv=None):
         r = int((90 - lat) * cpd)
         c = int((lon + 180) * cpd) % F.shape[1]
         print(f"  F at {lat}, {lon}: {F[r, c]} m")
+    # Present-day seas behind narrow straits must come out joined to the
+    # ocean today (F below 0 m).  If a strait is narrower than the grid it can
+    # close, and the sea would show dry at 0 ka.  Nothing is fixed by hand:
+    # this only reports, so the grid or --factor can be changed.
+    bad = 0
+    print("check: present-day seas behind narrow straits (need F < 0 m)")
+    for name, lat, lon in CHECK_SEAS:
+        r = int((90 - lat) * cpd)
+        c = int((lon + 180) * cpd) % F.shape[1]
+        ok = F[r, c] < 0
+        bad += not ok
+        print(f"  {name:13s} F = {int(F[r, c]):6d} m  {'ok' if ok else 'PROBLEM: closed today, strait too narrow on this grid'}")
+    print("check passed" if not bad else f"check: {bad} sea(s) closed - send this output to Claude")
 
 
 if __name__ == "__main__":

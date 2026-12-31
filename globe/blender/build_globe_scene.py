@@ -243,7 +243,8 @@ def build_palaeo_group():
          ("Position", "NodeSocketVector", None),
          ("Planet radius m", "NodeSocketFloat", R_EARTH_M),
          ("Planet radius BU", "NodeSocketFloat", R_BU),
-         ("Flat sea", "NodeSocketFloat", 0.0)],
+         ("Flat sea", "NodeSocketFloat", 0.0),
+         ("Flood level m", "NodeSocketFloat", -1.0e4)],
         [("Height above sea m", "NodeSocketFloat", None),
          ("Water depth m", "NodeSocketFloat", None),
          ("Land", "NodeSocketFloat", None),
@@ -254,15 +255,22 @@ def build_palaeo_group():
     S = gi.outputs["Sea level m"]
     h = b.sub(zc, S)
     b.t.links.new(h, go.inputs["Height above sea m"])
-    b.t.links.new(b.mx(b.mul(h, -1.0), 0.0), go.inputs["Water depth m"])
-    b.t.links.new(b.math("GREATER_THAN", h, 0.0), go.inputs["Land"])
+    # Wet only where below the sea AND joined to the open ocean at this sea
+    # level (flood level F from build_flood_level.py; GIA shifts the local
+    # sea level, so compare S - A with F).  Closed basins below sea level
+    # (Lake Eyre, the Dead Sea) therefore stay dry.
+    below = b.math("LESS_THAN", h, 0.0)
+    joined = b.math("GREATER_THAN", b.sub(S, gi.outputs["GIA anomaly m"]), gi.outputs["Flood level m"])
+    wet = b.mul(below, joined)
+    b.t.links.new(b.mul(wet, b.mx(b.mul(h, -1.0), 0.0)), go.inputs["Water depth m"])
+    b.t.links.new(b.sub(1.0, wet), go.inputs["Land"])
     P = gi.outputs["Position"]
     dirn = b.vmath("NORMALIZE", P)
     _, _, dz = b.sep(dirn)
     b.t.links.new(b.math("DEGREES", b.math("ARCSINE", dz)), go.inputs["Latitude deg"])
     # The solid surface is the real land and seafloor relief.  With "Flat sea"
     # = 1 it is instead clamped to the sea surface (the old colour-only look).
-    top_m = b.mad(gi.outputs["Flat sea"], b.sub(b.mx(zc, S), zc), zc)
+    top_m = b.mad(b.mul(gi.outputs["Flat sea"], wet), b.sub(b.mx(zc, S), zc), zc)
     r_target = b.mul(gi.outputs["Planet radius BU"],
                      b.add(1.0, b.div(b.mul(top_m, gi.outputs["Vertical exaggeration"]),
                                       gi.outputs["Planet radius m"])))
@@ -321,7 +329,8 @@ def build_surface_shading_group():
          ("Water attenuation per m", "NodeSocketFloat", 0.012),
          ("Coast band m", "NodeSocketFloat", 4.0),
          ("Snowline at equator m", "NodeSocketFloat", 4800.0),
-         ("Flat sea", "NodeSocketFloat", 0.0)],
+         ("Flat sea", "NodeSocketFloat", 0.0),
+         ("Land", "NodeSocketFloat", 1.0)],
         [("Color", "NodeSocketColor", None), ("Roughness", "NodeSocketFloat", None),
          ("Land", "NodeSocketFloat", None)])
     b = NB(g)
@@ -350,7 +359,7 @@ def build_surface_shading_group():
                    b.sub(1.0, b.math("POWER", alat, 1.6)))
     snow = b.maprange(b.sub(h, snow_h), -150.0, 150.0, 0.0, 1.0, smooth=True)
     land = b.mixc(snow, land, (0.85, 0.87, 0.9))
-    is_land = b.math("GREATER_THAN", h, 0.0)
+    is_land = gi.outputs["Land"]
     col = b.mixc(is_land, water, land)
     rough = b.add(0.3, b.mul(b.mx(is_land, b.sub(1.0, gi.outputs["Flat sea"])), 0.6))
     b.t.links.new(col, go.inputs["Color"])
@@ -376,7 +385,8 @@ def build_water_group():
          ("Absorption blue per m", "NodeSocketFloat", 0.02),
          ("Opacity", "NodeSocketFloat", 0.0),
          ("Deep water colour", "NodeSocketColor", (0.004, 0.022, 0.055, 1.0)),
-         ("Surface roughness", "NodeSocketFloat", 0.06)],
+         ("Surface roughness", "NodeSocketFloat", 0.06),
+         ("Sun reflection strength", "NodeSocketFloat", 1.0)],
         [("Shader", "NodeSocketShader", None), ("Transmittance", "NodeSocketFloat", None)])
     b = NB(g)
     d2 = b.mul(gi.outputs["Water depth m"], -2.0)
@@ -406,7 +416,7 @@ def build_water_group():
     fres = b.node("ShaderNodeFresnel")
     fres.inputs["IOR"].default_value = 1.333
     mix = b.node("ShaderNodeMixShader")
-    b.feed(mix.inputs[0], fres.outputs[0])
+    b.feed(mix.inputs[0], b.mul(fres.outputs[0], gi.outputs["Sun reflection strength"]))
     b.feed(mix.inputs[1], under.outputs[0])
     b.feed(mix.inputs[2], gloss.outputs[0])
     b.t.links.new(mix.outputs[0], go.inputs["Shader"])
@@ -427,8 +437,11 @@ def build_ocean_material():
     b.feed(elev.inputs["Direction"], P)
     b.feed(elev.inputs["Band"], b.attr("pl_seam_band_texels"))
     S = b.attr("pl_sea_level_m")
-    zc = b.add(elev.outputs["Value"], b.attr("pl_gia_uniform_m"))
-    depth = b.mx(b.sub(S, zc), 0.0)
+    zc = b.add(elev.outputs["Value"], b.attr("pl_gia_uniform_m"))  # noqa
+    gia = b.attr("pl_gia_uniform_m")
+    joined = b.math("GREATER_THAN", b.sub(S, gia), flood_level_socket(b, P, b.attr("pl_seam_band_texels")))
+    wet = b.mul(b.math("LESS_THAN", zc, S), joined)
+    depth = b.mul(wet, b.mx(b.sub(S, zc), 0.0))
     water = b.node("ShaderNodeGroup", label="Water")
     water.node_tree = bpy.data.node_groups["PL Water"]
     b.feed(water.inputs["Water depth m"], depth)
@@ -444,7 +457,16 @@ def build_ocean_material():
     b.feed(pal.inputs["Vertical exaggeration"], b.attr("pl_vertical_exaggeration"))
     b.feed(pal.inputs["Position"], P)
     out = b.node("ShaderNodeOutputMaterial")
-    b.feed(out.inputs["Surface"], water.outputs["Shader"])
+    b.feed(water.inputs["Surface roughness"], b.attr("pl_water_roughness"))
+    b.feed(water.inputs["Sun reflection strength"], b.attr("pl_water_reflection"))
+    # where the shell passes over dry ground (closed basins, land) it must
+    # vanish completely: no tint, no reflection, no shadow
+    clear = b.node("ShaderNodeBsdfTransparent")
+    mixw = b.node("ShaderNodeMixShader")
+    b.feed(mixw.inputs[0], wet)
+    b.feed(mixw.inputs[1], clear.outputs[0])
+    b.feed(mixw.inputs[2], water.outputs["Shader"])
+    b.feed(out.inputs["Surface"], mixw.outputs[0])
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
     b.feed(vd.inputs["Vector"], pal.outputs["Displacement"])
     vd.inputs["Midlevel"].default_value = 0.0
@@ -545,8 +567,105 @@ def make_cube_sphere(name, subdiv, radius):
 # ----------------------------------------------------------------------------
 
 
+def flood_level_socket(b, P, band):
+    """Flood level (m) at P from the flood layer, or 'always joined' without one."""
+    g = bpy.data.node_groups.get("PL Flood Level")
+    if g is None:
+        return -1.0e4
+    n = b.node("ShaderNodeGroup", label="Flood level (m)")
+    n.node_tree = g
+    b.feed(n.inputs["Direction"], P)
+    b.feed(n.inputs["Band"], band)
+    return n.outputs["Value"]
+
+
+def build_modelled_water_group():
+    """
+    PL Modelled Water: ONE shared look for every water body that is modelled
+    rather than mapped (possible lakes now, palaeorivers later).
+
+    Style 0, realistic (default): shallow turbid inland water as seen from
+    orbit (cf. Lake Chad, western Balkhash, Kati Thanda in flood): olive,
+    murkier than the sea, one even colour with no depth shading, so no water
+    level is implied.  Only the outer edge fades in, over the first
+    pl_modelled_water_edge_m metres below the rim, to give a soft shoreline.
+    Style 1, map: one flat tint with a hard edge, for explanatory maps.
+
+    Outputs the colour and Cover (0..1), which the material uses to make the
+    surface smooth and flat-looking where there is water.
+    """
+    g, gi, go = new_group(
+        "PL Modelled Water",
+        [("Ground colour", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)),
+         ("Amount", "NodeSocketFloat", 0.0),
+         ("Depth below rim m", "NodeSocketFloat", 100.0)],
+        [("Color", "NodeSocketColor", None), ("Cover", "NodeSocketFloat", None)])
+    b = NB(g)
+    style = b.attr("pl_modelled_water_style")
+
+    def rgb(prefix):
+        c = b.node("ShaderNodeCombineColor")
+        for sock, ch in zip(c.inputs, ("red", "green", "blue")):
+            b.feed(sock, b.attr(f"{prefix}_{ch}"))
+        return c.outputs[0]
+
+    edge = b.div(gi.outputs["Depth below rim m"], b.mx(b.attr("pl_modelled_water_edge_m"), 0.01))
+    edge = b.mn(b.mx(edge, 0.0), 1.0)
+    soft = b.mul(edge, edge)
+    soft = b.mul(soft, b.sub(3.0, b.mul(edge, 2.0)))        # smoothstep
+    real_cover = b.mul(b.mul(gi.outputs["Amount"], soft), b.attr("pl_modelled_water_opacity"))
+    map_cover = gi.outputs["Amount"]
+    cover = b.add(b.mul(real_cover, b.sub(1.0, style)), b.mul(map_cover, style))
+    water = b.mixc(style, rgb("pl_modelled_water"), rgb("pl_modelled_water_map"))
+    b.t.links.new(b.mixc(cover, gi.outputs["Ground colour"], water), go.inputs["Color"])
+    b.t.links.new(b.mul(cover, b.sub(1.0, style)), go.inputs["Cover"])
+    return g
+
+
+def modelled_water(b, ground, amount, depth):
+    """Apply the shared modelled-water look (use this for rivers later too).
+    Returns (colour, cover)."""
+    g = bpy.data.node_groups.get("PL Modelled Water") or build_modelled_water_group()
+    n = b.node("ShaderNodeGroup", label="Modelled water")
+    n.node_tree = g
+    b.feed(n.inputs["Ground colour"], ground)
+    b.feed(n.inputs["Amount"], amount)
+    b.feed(n.inputs["Depth below rim m"], depth)
+    return n.outputs["Color"], n.outputs["Cover"]
+
+
+def possible_lake_factor(b, P, band, elev_value, land):
+    """(amount, depth below rim): amount is 1 inside a cut-off basin on
+    today's seafloor below its spill level, at least pl_lake_min_km2 in
+    size, times pl_show_lakes.  Layers from build_flood_level.py --lakes."""
+    g = bpy.data.node_groups.get("PL Possible Lakes")
+    if g is None:
+        return None, None
+    n = b.node("ShaderNodeGroup", label="Possible lake spill level (m)")
+    n.node_tree = g
+    b.feed(n.inputs["Direction"], P)
+    b.feed(n.inputs["Band"], band)
+    Fl = n.outputs["Value"]
+    gia = b.attr("pl_gia_uniform_m")
+    depth = b.sub(Fl, b.add(elev_value, gia))
+    below = b.math("GREATER_THAN", depth, 0.0)
+    cut_off = b.math("LESS_THAN", b.sub(b.attr("pl_sea_level_m"), gia), Fl)
+    amt = b.mul(b.mul(b.mul(below, cut_off), land), b.attr("pl_show_lakes"))
+    ga = bpy.data.node_groups.get("PL Possible Lake Area")
+    if ga is not None:
+        na = b.node("ShaderNodeGroup", label="Possible lake size (log10 km2)")
+        na.node_tree = ga
+        b.feed(na.inputs["Direction"], P)
+        b.feed(na.inputs["Band"], band)
+        big = b.math("GREATER_THAN", na.outputs["Value"],
+                     b.math("LOGARITHM", b.mx(b.attr("pl_lake_min_km2"), 1.0), 10.0))
+        amt = b.mul(amt, big)
+    return amt, depth
+
+
 def build_material(elev_img, elev_meta, seabed_ao=False):
-    build_eac_group()
+    if "PL EAC Coords" not in bpy.data.node_groups:
+        build_eac_group()
     build_palaeo_group()
     build_surface_shading_group()
     look = build_lookup_group("PL Elevation", elev_img, elev_meta)
@@ -573,6 +692,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     b.feed(pal.inputs["Position"], P)
     flat = b.attr("pl_flat_sea")
     b.feed(pal.inputs["Flat sea"], flat)
+    b.feed(pal.inputs["Flood level m"], flood_level_socket(b, P, band))
 
     col = b.node("ShaderNodeGroup", label="Surface colour")
     col.node_tree = bpy.data.node_groups["PL Surface Colour"]
@@ -583,8 +703,13 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     b.feed(col.inputs["Coast band m"], b.attr("pl_coast_band_m"))
     b.feed(col.inputs["Snowline at equator m"], b.attr("pl_snowline_equator_m"))
     b.feed(col.inputs["Flat sea"], flat)
+    b.feed(col.inputs["Land"], pal.outputs["Land"])
 
     base = col.outputs["Color"]
+    lake, lake_depth = possible_lake_factor(b, P, band, elev.outputs["Value"], pal.outputs["Land"])
+    cover = None
+    if lake is not None:
+        base, cover = modelled_water(b, base, lake, lake_depth)
     if seabed_ao:
         # Optional occlusion on the seafloor (after John's flat-plane set-up):
         # hollows and channels darken, which reads well through shallow water.
@@ -594,12 +719,28 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
                         R_BU / R_EARTH_M)
         ao = b.node("ShaderNodeAmbientOcclusion", label="Seabed occlusion", samples=16, only_local=True)
         b.feed(ao.inputs["Distance"], dist_bu)
-        under = b.math("LESS_THAN", pal.outputs["Height above sea m"], 0.0)
+        under = b.sub(1.0, pal.outputs["Land"])
         k = b.mul(b.mul(under, b.attr("pl_seabed_ao_strength")), b.sub(1.0, ao.outputs["AO"]))
         base = b.mixc(k, base, (0.0, 0.0, 0.0))
     bsdf = b.node("ShaderNodeBsdfPrincipled")
     b.feed(bsdf.inputs["Base Color"], base)
     b.feed(bsdf.inputs["Roughness"], col.outputs["Roughness"])
+    if cover is not None:
+        # water lies flat and is smoother: shade it with the sphere's normal
+        # (no hillshade of the floor beneath) and a lower roughness
+        b.feed(bsdf.inputs["Roughness"], b.add(col.outputs["Roughness"],
+               b.mul(cover, b.sub(b.attr("pl_modelled_water_roughness"), col.outputs["Roughness"]))))
+        radial = b.node("ShaderNodeVectorTransform", vector_type="NORMAL",
+                        convert_from="OBJECT", convert_to="WORLD")
+        b.feed(radial.inputs[0], P)
+        geo = b.node("ShaderNodeNewGeometry")
+        nm = b.node("ShaderNodeMix", data_type="VECTOR")
+        b.feed(nm.inputs["Factor"], cover)
+        b.feed(nm.inputs[4], geo.outputs["Normal"])
+        b.feed(nm.inputs[5], radial.outputs[0])
+        nn = b.node("ShaderNodeVectorMath", operation="NORMALIZE")
+        b.feed(nn.inputs[0], nm.outputs[1])
+        b.feed(bsdf.inputs["Normal"], nn.outputs["Vector"])
     out = b.node("ShaderNodeOutputMaterial")
     b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
@@ -610,7 +751,8 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     # AOVs for compositing / checking
     for nm, sock in (("pl_height_above_sea_m", pal.outputs["Height above sea m"]),
                      ("pl_land", pal.outputs["Land"]),
-                     ("pl_elevation_m", elev.outputs["Value"])):
+                     ("pl_elevation_m", elev.outputs["Value"])) + \
+            ((("pl_possible_lake", lake),) if lake is not None else ()):
         aov = b.node("ShaderNodeOutputAOV", label=nm)
         aov.aov_name = nm
         b.feed(aov.inputs["Value"], sock)
@@ -632,6 +774,20 @@ SCENE_PROPS = {
     "pl_water_attenuation": (0.012, 0.0, 1.0, "Water colour attenuation (1/m)"),
     "pl_coast_band_m": (4.0, 0.0, 50.0, "Height above sea shaded as coast (m)"),
     "pl_snowline_equator_m": (4800.0, 0.0, 8000.0, "Snowline at the equator (m above sea)"),
+    "pl_show_lakes": (1.0, 0.0, 1.0, "1 = show cut-off basins on today's seafloor as possible lakes, 0 = off"),
+    "pl_lake_min_km2": (500.0, 1.0, 1.0e6, "Smallest possible lake drawn (km2): about 500 for whole-globe views, smaller for regional renders"),
+    "pl_modelled_water_style": (0.0, 0.0, 1.0, "Modelled water (possible lakes, later rivers): 0 = realistic as from space, 1 = flat map tint"),
+    "pl_modelled_water_opacity": (1.0, 0.0, 1.0, "Realistic style: how fully the water hides the ground"),
+    "pl_modelled_water_edge_m": (2.0, 0.0, 50.0, "Realistic style: soft shoreline, faded in over this many metres below the rim"),
+    "pl_modelled_water_roughness": (0.25, 0.0, 1.0, "Realistic style: surface roughness of the water"),
+    "pl_modelled_water_red": (0.075, 0.0, 1.0, "Realistic modelled water colour (linear), red: turbid olive"),
+    "pl_modelled_water_green": (0.100, 0.0, 1.0, "Realistic modelled water colour (linear), green"),
+    "pl_modelled_water_blue": (0.070, 0.0, 1.0, "Realistic modelled water colour (linear), blue"),
+    "pl_modelled_water_map_red": (0.10, 0.0, 1.0, "Map style tint, red"),
+    "pl_modelled_water_map_green": (0.18, 0.0, 1.0, "Map style tint, green"),
+    "pl_modelled_water_map_blue": (0.24, 0.0, 1.0, "Map style tint, blue"),
+    "pl_water_reflection": (0.08, 0.0, 1.0, "Strength of sun and sky reflections on the sea (1 = physical, lower tames the glare)"),
+    "pl_water_roughness": (0.3, 0.0, 1.0, "Sea surface roughness: higher spreads the sun's reflection (waves)"),
     "pl_water_opacity": (0.0, 0.0, 1.0, "Sea shell: 0 = clear (seafloor visible), 1 = opaque ocean"),
     "pl_water_k_red": (0.30, 0.0, 5.0, "Water absorption, red (1/m, true depth)"),
     "pl_water_k_green": (0.05, 0.0, 5.0, "Water absorption, green (1/m, true depth)"),
@@ -780,6 +936,122 @@ def configure_render(scene, device, samples, res, dicing_px, use_cache):
             a.type = "VALUE"
 
 
+def _gn_input(mod, ident):
+    """A geometry-nodes modifier input (Blender 5.x keeps them under .properties.inputs)."""
+    props = getattr(mod, "properties", None)
+    if props is not None and hasattr(props, "inputs"):
+        return getattr(props.inputs, ident)
+    raise RuntimeError("this Blender version stores modifier inputs differently")
+
+
+def add_time_label(scene, cam, res, corner="BOTTOM_LEFT", size_frac=0.028):
+    """
+    On-screen counter in the camera corner: "19.0 ka" and the sea level.
+
+    Built with geometry nodes (Value to String -> String to Curves -> Fill),
+    and fed from the scene's keyed pl_time_ka / pl_sea_level_m by plain
+    single-property drivers.  No Python runs, so it updates in a file opened
+    by double-click (scripts blocked), in F12 renders and in animations.
+    """
+    old = bpy.data.objects.get("PL_TimeLabel")
+    if old:
+        bpy.data.objects.remove(old)
+    name = "PL Time Label"
+    if name in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups[name])
+    g = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    s_t = g.interface.new_socket("Time ka", in_out="INPUT", socket_type="NodeSocketFloat")
+    s_s = g.interface.new_socket("Sea level m", in_out="INPUT", socket_type="NodeSocketFloat")
+    s_z = g.interface.new_socket("Size", in_out="INPUT", socket_type="NodeSocketFloat")
+    s_z.default_value = 1.0
+    g.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    N = g.nodes.new
+    gi, go = N("NodeGroupInput"), N("NodeGroupOutput")
+
+    def join(socks):
+        # multi-input sockets list the most recently linked string first,
+        # so link in reverse to keep the reading order
+        j = N("GeometryNodeStringJoin")
+        for sk in reversed(socks):
+            g.links.new(sk, j.inputs["Strings"])
+        return j.outputs[0]
+
+    def text(parts):
+        """Join literal strings and numbers into one string, in order."""
+        cur = None
+        for part in parts:
+            if isinstance(part, str):
+                n = N("FunctionNodeInputString")
+                n.string = part
+                sock = n.outputs[0]
+            else:
+                src, dec = part
+                n = N("FunctionNodeValueToString")
+                g.links.new(gi.outputs[src], n.inputs["Value"])
+                n.inputs["Decimals"].default_value = dec
+                sock = n.outputs["String"]
+            if cur is None:
+                cur = sock
+            else:
+                cur = join([cur, sock])
+        return cur
+
+    nl = N("FunctionNodeInputSpecialCharacters").outputs["Line Break"]
+    line1 = text([("Time ka", 1), " ka"])
+    line2 = text(["sea level ", ("Sea level m", 0), " m"])
+    s2c = N("GeometryNodeStringToCurves")
+    g.links.new(join([line1, nl, line2]), s2c.inputs["String"])
+    g.links.new(gi.outputs["Size"], s2c.inputs["Size"])
+    real = N("GeometryNodeRealizeInstances")
+    g.links.new(s2c.outputs["Curve Instances"], real.inputs["Geometry"])
+    fill = N("GeometryNodeFillCurve")
+    g.links.new(real.outputs[0], fill.inputs["Curve"])
+    mat = bpy.data.materials.get("PL_Label") or bpy.data.materials.new("PL_Label")
+    mat.use_nodes = True
+    mt = mat.node_tree
+    mt.nodes.clear()
+    em = mt.nodes.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (1, 1, 1, 1)
+    em.inputs["Strength"].default_value = 1.6
+    mo = mt.nodes.new("ShaderNodeOutputMaterial")
+    mt.links.new(em.outputs[0], mo.inputs["Surface"])
+    sm = N("GeometryNodeSetMaterial")
+    sm.inputs["Material"].default_value = mat
+    g.links.new(fill.outputs[0], sm.inputs["Geometry"])
+    g.links.new(sm.outputs[0], go.inputs["Geometry"])
+
+    me = bpy.data.meshes.new("PL_TimeLabel")
+    ob = bpy.data.objects.new("PL_TimeLabel", me)
+    scene.collection.objects.link(ob)
+    mod = ob.modifiers.new("PL_TimeLabel", "NODES")
+    mod.node_group = g
+    for sock, prop in ((s_t, "pl_time_ka"), (s_s, "pl_sea_level_m")):
+        fc = ob.driver_add(_gn_input(mod, sock.identifier).path_from_id("value"))
+        drv = fc.driver
+        drv.type = "AVERAGE"          # a plain property copy: no Python
+        var = drv.variables.new()
+        var.type = "SINGLE_PROP"
+        var.targets[0].id_type = "SCENE"
+        var.targets[0].id = scene
+        var.targets[0].data_path = f'["{prop}"]'
+    # place it in the frame corner, just in front of the camera
+    d = 0.02                                          # BU in front of the lens
+    half_w = d * (cam.data.sensor_width / 2) / cam.data.lens
+    half_h = half_w * res[1] / res[0]
+    size = size_frac * 2 * half_h
+    _gn_input(mod, s_z.identifier).value = size
+    margin = 0.03 * 2 * half_h
+    ob.parent = cam
+    ob.location = (-half_w + margin, -half_h + margin + 1.25 * size, -d)
+    ob.visible_shadow = False
+    ob.visible_diffuse = False
+    ob.visible_glossy = False
+    ob.visible_transmission = False
+    ob.visible_volume_scatter = False
+    cam.data.clip_start = min(cam.data.clip_start, d / 4)
+    return ob
+
+
 LOD_SWITCH_TEXT = '''\
 # Switch the globe between tile levels (e.g. L2 for the viewport, L1/L0 to render).
 # Edit LEVEL and press Alt+P.  The tiles folder is stored on the scene.
@@ -834,6 +1106,7 @@ def main(argv):
                     help="no water shell: flatten the sea and colour it by depth instead")
     ap.add_argument("--seabed-ao", action="store_true",
                     help="add ambient occlusion to the seafloor (costs render time)")
+    ap.add_argument("--no-label", action="store_true", help="no on-screen ka / sea-level counter")
     ap.add_argument("--water-opacity", type=float, default=None)
     ap.add_argument("--fresh", action="store_true", help="start from an empty scene")
     ap.add_argument("--out", default=None, help="save .blend here")
@@ -846,6 +1119,32 @@ def main(argv):
     scene = bpy.context.scene
     tiles = os.path.abspath(a.tiles)
     elev_img, elev_meta = load_udim(tiles, f"elev_{a.level}")
+    flood_stem = next((f"flood_{lv}" for lv in (a.level, "L1", "L2")
+                       if os.path.exists(os.path.join(tiles, f"flood_{lv}.json"))), None)
+    build_eac_group()
+    if flood_stem:
+        fimg, fmeta = load_udim(tiles, flood_stem)
+        build_lookup_group("PL Flood Level", fimg, fmeta)
+        print("using flood level layer", flood_stem)
+    else:
+        if "PL Flood Level" in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups["PL Flood Level"])
+        print("no flood_*.json in the tiles folder: closed basins below sea level will show as water")
+    lakes_stem = next((f"lakes_{lv}" for lv in (a.level, "L1", "L2")
+                       if os.path.exists(os.path.join(tiles, f"lakes_{lv}.json"))), None)
+    if "PL Possible Lakes" in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups["PL Possible Lakes"])
+    if "PL Possible Lake Area" in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups["PL Possible Lake Area"])
+    if lakes_stem:
+        limg, lmeta = load_udim(tiles, lakes_stem)
+        build_lookup_group("PL Possible Lakes", limg, lmeta)
+        print("using possible-lake layer", lakes_stem)
+        area_stem = lakes_stem.replace("lakes_", "lakes_area_")
+        if os.path.exists(os.path.join(tiles, area_stem + ".json")):
+            aimg, ameta = load_udim(tiles, area_stem)
+            build_lookup_group("PL Possible Lake Area", aimg, ameta)
+            print("using possible-lake size layer", area_stem)
     if a.proxy:
         load_udim(tiles, f"elev_{a.proxy}")
 
@@ -894,6 +1193,8 @@ def main(argv):
 
     setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, a.sun[0], a.sun[1], a.lens)
     configure_render(scene, a.device, a.samples, a.res, a.dicing_px, a.texture_cache)
+    if not a.no_label:
+        add_time_label(scene, scene.camera, a.res)
     if a.seam_band is not None:
         scene["pl_seam_band_texels"] = min(a.seam_band, float(band_max))
     if a.curve:

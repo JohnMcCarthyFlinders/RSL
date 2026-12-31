@@ -93,6 +93,15 @@ examples. Put the outputs on the internal NVMe (C: or D:), not on E:.
    ```
    L0 is 24 tiles of 10,832² (about 5.6 GB as half float, before
    compression). The job can be stopped and restarted; finished tiles are kept.
+3b. **Flood level** (which low ground the ocean can actually reach). Needs
+   `pip install scikit-image`. About 5–10 min and up to about 50 GB of RAM at
+   the default 1 arc-minute:
+   ```
+   python globe\pipeline\build_flood_level.py D:\globe\src\gebco2026_subice.npy D:\globe\src\flood_1min.npy --probe -28.4 137.3 --probe -11 129
+   python globe\pipeline\build_cube_tiles.py D:\globe\src\flood_1min.npy D:\globe\tiles --layer flood --level L1 --kernel bilinear
+   ```
+   The scene builder picks up `flood_L1` automatically. Without it, closed
+   basins below sea level (Kati Thanda-Lake Eyre, the Dead Sea) show as sea.
 4. **Blender scene**:
    ```
    "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --background --python globe\blender\build_globe_scene.py -- --tiles D:\globe\tiles --level L1 --proxy L2 --curve D:\globe\curves\rsl_composite_0-100ka.csv --device OPTIX --texture-cache --out D:\globe\globe.blend
@@ -111,6 +120,15 @@ examples. Put the outputs on the internal NVMe (C: or D:), not on E:.
 | `pl_vertical_exaggeration` | × | 20 | displacement only; shading is computed at true scale |
 | `pl_seam_band_texels` | texels | 8 | cube-edge cross-fade; keep ≤ gutter − 3 |
 | `pl_gia_uniform_m` | m | 0 | placeholder until GIA rasters (stage 3) |
+| `pl_water_reflection` | 0–1 | 0.08 | strength of sun and sky reflections on the sea (1 = physical; lower tames the sun glare) |
+| `pl_water_roughness` | 0–1 | 0.3 | sea surface roughness: higher spreads the sun's reflection |
+| `pl_show_lakes` | 0/1 | 1 | possible lakes in cut-off shelf basins (needs the lakes layer) |
+| `pl_lake_min_km2` | km² | 500 | smallest possible lake drawn |
+| `pl_modelled_water_style` | 0/1 | 0 | 0 = realistic, 1 = flat map tint (`pl_modelled_water_map_*`) |
+| `pl_modelled_water_edge_m` | m | 2 | realistic: shoreline softened over this depth below the rim |
+| `pl_modelled_water_roughness` | 0–1 | 0.25 | realistic: water surface roughness |
+| `pl_modelled_water_red` / `_green` / `_blue` | 0–1 | 0.075 / 0.10 / 0.07 | realistic colour of all modelled water (possible lakes, later palaeorivers), linear |
+| `pl_modelled_water_opacity` | 0–1 | 1 | how strongly that colour covers the ground |
 | `pl_water_opacity` | 0–1 | 0 | water shell: 0 = as clear as the absorption allows, 1 = opaque ocean |
 | `pl_water_k_red` / `_green` / `_blue` | 1/m | 0.30 / 0.05 / 0.02 | absorption by true depth (clear tropical water); lower = clearer |
 | `pl_flat_sea` | 0/1 | 0 | 1 = old look: seafloor flattened to the sea surface and coloured by depth |
@@ -128,6 +146,38 @@ true depth in metres from the same elevation lookup, so shelf colours don't
 change with vertical exaggeration. The shell meets the terrain exactly
 where height above sea = 0, so the geometric coastline and the shaded
 coastline agree.
+
+**Only water joined to the ocean is sea.** `build_flood_level.py` fills every
+closed depression on a 1′ grid (block minimum of the 15″ data, so narrow
+channels stay open) up to the level where it spills into the world ocean,
+and stores that spill level F. A point is sea when it is below sea level
+and the sea level is above F. Elsewhere F is a constant −1000 m, so
+coastlines interpolate cleanly. Closed basins are shown dry. A basin that
+holds its own lake (the Caspian today, Lake Carpentaria and Lake Bonaparte
+at the LGM) is also shown dry for now; a lake-level layer is on the roadmap.
+The block minimum can only deepen channels, never close them, so a basin
+that shows dry has a real sill in GEBCO. `check_sill.py` measures the sill
+on the full 15″ grid for one region and reports where it is.
+
+**Possible lakes (one rule everywhere).** A closed basin on today's
+seafloor (spill level below 0 m) that the sea level of the time leaves cut
+off is drawn as a *possible lake*: the area below its spill level, in the
+shared "modelled water" look, with no claimed level, since such lakes were
+not always full. The default look is realistic, like shallow turbid inland
+water seen from orbit: an even olive colour, smooth surface, soft shoreline,
+no depth shading. `pl_modelled_water_style` = 1 switches to a flat map tint.
+Basins on present-day land (Lake Eyre, the Caspian) are left out, and so are
+basins smaller than `pl_lake_min_km2` (default 500 km² for whole-globe
+views; lower it for regional renders). Build the layer with `build_flood_level.py ... --lakes
+D:\globe\src\lakes_1min.npy`, tile it with `--layer lakes`, and switch it
+with `pl_show_lakes`. Palaeorivers will use the same `PL Modelled Water`
+node group and `pl_modelled_water_*` colour.
+
+**On-screen age.** Every .blend built by the script has a small white label
+in the bottom-left corner of the camera view: age in ka and sea level. It is
+geometry parented to the camera and driven by simple drivers (no Python), so
+it updates in F12 and animation renders even when Blender blocks scripts.
+Build with `--no-label` to leave it out.
 
 The shader writes AOVs `pl_height_above_sea_m`, `pl_land` and
 `pl_elevation_m` for compositing and checks.

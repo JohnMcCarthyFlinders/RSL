@@ -95,7 +95,7 @@ def build(src, out_dir, layer, level, N=None, k=None, gutter=16, kernel="cubic",
         raise SystemExit("N must be divisible by k")
     T = N // k
     g = gutter
-    if T % g:
+    if k > 1 and T % g:   # only tiles within one face share a grid, so only they can align
         print(f"note: tile size {T} is not a multiple of the gutter {g}; mip levels "
               "will not align exactly across tile edges")
     if k > 10:
@@ -132,6 +132,7 @@ def build(src, out_dir, layer, level, N=None, k=None, gutter=16, kernel="cubic",
           f"max texel {meta['texel_arcsec_max']:.2f}\"")
     t0 = time.time()
     ranges = []
+    workers = max(1, min(workers, 61, len(jobs) or 1))
     if workers <= 1:
         for face, i, j, path in jobs:
             r = _build_tile(src, path, N, k, g, face, i, j, kernel, block_rows, half, scale, offset)
@@ -154,6 +155,12 @@ def build(src, out_dir, layer, level, N=None, k=None, gutter=16, kernel="cubic",
     return meta
 
 
+def default_workers():
+    # Windows allows at most 61 processes in a pool, and each worker needs
+    # about 2 GB at L0, so cap the default well below both limits.
+    return max(1, min(12, (os.cpu_count() or 2) - 2))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src", help="global .npy from gebco_source.py")
@@ -165,7 +172,8 @@ def main(argv=None):
     ap.add_argument("--gutter", type=int, default=16)
     ap.add_argument("--kernel", default="cubic", choices=["cubic", "bilinear", "nearest"],
                     help="use nearest for class rasters such as the TID grid")
-    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    ap.add_argument("--workers", type=int, default=default_workers(),
+                    help="parallel processes (default: cores - 2, at most 12; each needs about 2 GB of RAM)")
     ap.add_argument("--float32", action="store_true", help="write float32 instead of half")
     ap.add_argument("--faces", type=int, nargs="*", help="only these faces (0-5)")
     ap.add_argument("--overwrite", action="store_true")

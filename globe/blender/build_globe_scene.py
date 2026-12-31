@@ -736,7 +736,8 @@ def build_climate_group(meta, imgs):
          ("Cold", "NodeSocketFloat", None), ("Ice", "NodeSocketFloat", None),
          ("Wet", "NodeSocketFloat", None), ("Mean temperature C", "NodeSocketFloat", None),
          ("Biome colour", "NodeSocketColor", None),
-         ("Vegetation colour", "NodeSocketColor", None), ("Bare fraction", "NodeSocketFloat", None)])
+         ("Vegetation colour", "NodeSocketColor", None), ("Bare fraction", "NodeSocketFloat", None),
+         ("Cell height m", "NodeSocketFloat", None)])
     b = NB(g)
     W, H, pad = meta["frame_w"], meta["frame_h"], meta["pad"]
     cols, rows = meta["cols"], meta["rows"]
@@ -798,7 +799,9 @@ def build_climate_group(meta, imgs):
             b.t.links.new(alpha, go.inputs["Bare fraction"])
     A, B = outs["A"], outs["B"]
     for name, sock in (("Cover", A[0]), ("Tree", A[1]), ("Cold", A[2]), ("Ice", A[3]),
-                       ("Wet", B[0]), ("Mean temperature C", b.mul(B[1], 40.0))):
+                       ("Wet", B[0]), ("Mean temperature C", b.mul(B[1], 40.0)),
+                       ("Cell height m", b.mul(B[3], 1000.0) if "km" in meta.get("B_alpha", "")
+                        else -1.0e4)):
         b.t.links.new(sock, go.inputs[name])
     return g
 
@@ -827,6 +830,7 @@ def build_land_cover_group():
          ("Relief m", "NodeSocketFloat", 0.0),
          ("Basin depth m", "NodeSocketFloat", -1000.0),
          ("Mean temperature C", "NodeSocketFloat", 10.0),
+         ("Cell height m", "NodeSocketFloat", -1.0e4),
          ("Biome colour", "NodeSocketColor", (0.2, 0.15, 0.08, 1.0))],
         [("Color", "NodeSocketColor", None)])
     b = NB(g)
@@ -892,18 +896,28 @@ def build_land_cover_group():
     h = gi.outputs["Height above sea m"]
     # bare rock with height and on steep slopes (slope from the displaced
     # GEBCO surface, so it holds full resolution)
-    rock = b.mx(b.mx(b.maprange(h, 2500.0, 4500.0, 0.0, 1.0, smooth=True),
+    rock = b.mx(b.mx(b.maprange(h, 4000.0, 6000.0, 0.0, 1.0, smooth=True),
                      b.maprange(gi.outputs["Slope"], 0.12, 0.45, 0.0, 1.0, smooth=True)),
                 b.mul(ridge, 0.5))
-    land = b.mixc(b.mul(rock, b.sub(1.0, b.mul(cover, 0.6))), land, (0.12, 0.08, 0.065))   # dark rocky ranges
-    land = b.mixc(gi.outputs["Ice"], land, (0.80, 0.83, 0.88))
+    land = b.mixc(b.mul(rock, b.sub(1.0, b.mul(cover, 0.6))), land, (0.13, 0.10, 0.08))   # dark rocky ranges
     # permanent snow from the climate: the cell's mean annual temperature,
     # cooled at 6.5 C/km for ground above the regional mean, so peaks carry
     # snow but cold, dry plateaus (Tibet) stay bare.  Snow where it is
     # colder than about -6 C, fully by -10 C.
-    t_loc = b.sub(gi.outputs["Mean temperature C"], b.mul(b.math("MAXIMUM", relief, 0.0), 0.0065))
+    # With the cell's mean land height (climate layers built with --elev),
+    # temperature is moved to each point's own GEBCO height, so snow
+    # follows the real ridges; otherwise fall back to local relief.
+    zc = gi.outputs["Cell height m"]
+    has_zc = b.math("GREATER_THAN", zc, -5000.0)
+    above = b.add(b.mul(has_zc, b.sub(h, zc)),
+                  b.mul(b.sub(1.0, has_zc), b.math("MAXIMUM", relief, 0.0)))
+    t_loc = b.sub(gi.outputs["Mean temperature C"], b.mul(above, 0.0065))
     snow = b.maprange(t_loc, -5.0, -10.0, 0.0, 1.0, smooth=True)
-    land = b.mixc(snow, land, (0.85, 0.87, 0.9))
+    # Beyer's land-ice cells are 55 km wide: keep their ice only where the
+    # point itself is cold enough (ice sheets yes, warm valleys between
+    # Himalayan glaciers no), so ice follows the terrain too
+    ice = b.mul(gi.outputs["Ice"], b.maprange(t_loc, 0.0, -5.0, 0.0, 1.0, smooth=True))
+    land = b.mixc(b.mx(snow, ice), land, (0.85, 0.87, 0.9))
     b.t.links.new(land, go.inputs["Color"])
     return g
 
@@ -959,7 +973,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         b.feed(clim.inputs["Warp deg"], b.attr("pl_climate_warp_deg"))
         lc = b.node("ShaderNodeGroup", label="Land cover")
         lc.node_tree = bpy.data.node_groups.get("PL Land Cover") or build_land_cover_group()
-        for nm in ("Cover", "Tree", "Cold", "Ice", "Wet", "Biome colour", "Mean temperature C"):
+        for nm in ("Cover", "Tree", "Cold", "Ice", "Wet", "Biome colour", "Mean temperature C", "Cell height m"):
             b.feed(lc.inputs[nm], clim.outputs[nm])
         if "PL Ground Colour" in bpy.data.node_groups and "PL_climate_D" in bpy.data.images:
             # true ground colour (Blue Marble bare ground) under each age's

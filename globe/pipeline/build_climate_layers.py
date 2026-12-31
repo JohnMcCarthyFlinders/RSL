@@ -90,7 +90,7 @@ BIOME_RGB = np.array([
     (0.130, 0.120, 0.090),  # 25 prostrate shrub tundra
     (0.160, 0.150, 0.120),  # 26 cushion forb, lichen, moss tundra
     (0.330, 0.220, 0.110),  # 27 barren (sand seas: Sahara, Arabia)
-    (0.800, 0.830, 0.880),  # 28 land ice
+    (0.160, 0.140, 0.120),  # 28 land ice: ground under it (rock); the shader adds the ice where cold enough
 ], np.float32)
 
 # Leaf area (x100) at which each BIOME_RGB colour was measured: the
@@ -187,6 +187,17 @@ def encode(biome, lai, t_ann, p_ann):
     return out
 
 
+def cell_mean_height(path, H, W):
+    """Mean of max(height, 0) over each climate cell, read in row bands."""
+    src = np.load(path, mmap_mode="r")
+    f = src.shape[0] // H
+    out = np.zeros((H, W), np.float32)
+    for r in range(H):
+        band = np.maximum(np.asarray(src[r * f:(r + 1) * f], np.float32), 0.0)
+        out[r] = band.reshape(f, W, src.shape[1] // W).mean(axis=(0, 2))
+    return out
+
+
 def fill_ocean(a):
     """Nearest-land value for NaN cells (wrapping in longitude)."""
     nanm = np.isnan(a[0])
@@ -205,6 +216,8 @@ def main(argv=None):
     ap.add_argument("out_dir")
     ap.add_argument("--max-ka", type=int, default=100)
     ap.add_argument("--smooth-kyr", type=float, default=1.5)
+    ap.add_argument("--elev", help="global GEBCO .npy (from gebco_source.py): adds each cell's mean "
+                                   "land height, so the shader can place snow by real mountain height")
     a = ap.parse_args(argv)
     t0 = time.time()
     os.makedirs(a.out_dir, exist_ok=True)
@@ -255,6 +268,20 @@ def main(argv=None):
     full[:, 0, H0:] = 0.0; full[:, 1, H0:] = 0.0; full[:, 2, H0:] = 1.0; full[:, 3, H0:] = 1.0
     full[:, 4, H0:] = 0.0; full[:, 5, H0:] = -0.5; full[:, 6, H0:] = 0.02
     full[:, 7:10, H0:] = BIOME_RGB[28][:, None, None]
+    full[:, 10:13, H0:] = BIOME_RGB[28][:, None, None]
+    full[:, 13, H0:] = 0.0
+    if a.elev:
+        zc = cell_mean_height(a.elev, H, W)
+        # Temperature reduced to sea level is smooth in space; smooth it
+        # over ~1.5 cells to remove cell-to-cell noise, then return it to
+        # the cell height.  The shader moves it on to each point's own
+        # GEBCO height, so snow and ice follow the real mountains.
+        for k in range(full.shape[0]):
+            tsl = full[k, 5] * 40.0 + 0.0065 * zc
+            tsl = ndimage.gaussian_filter(tsl, 1.5, mode=("nearest", "wrap"))
+            full[k, 5] = (tsl - 0.0065 * zc) / 40.0
+        full = np.concatenate([full, np.broadcast_to(zc / 1000.0, (n_ := full.shape[0], 1, H, W))], 1)
+        print(f"cell mean land height from {os.path.basename(a.elev)} (max {zc.max():.0f} m)")
 
     n = full.shape[0]
     cols = int(np.ceil(np.sqrt(n * (H + 2 * PAD) / (W + 2 * PAD))))
@@ -273,7 +300,7 @@ def main(argv=None):
         return img
 
     import OpenEXR
-    for name, chans in (("climate_A.exr", [0, 1, 2, 3]), ("climate_B.exr", [4, 5, 6]),
+    for name, chans in (("climate_A.exr", [0, 1, 2, 3]), ("climate_B.exr", [4, 5, 6] + ([14] if a.elev else [])),
                         ("climate_C.exr", [7, 8, 9]), ("climate_D.exr", [10, 11, 12, 13])):
         img = atlas(chans).astype(np.float16)
         hdr = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
@@ -285,6 +312,7 @@ def main(argv=None):
             "smooth_kyr": a.smooth_kyr, "shelf_fill": "k=7 climate analogues, geo=6",
             "A": ["cover", "tree", "cold", "ice"], "B": ["wet", "t_ann/40", "p_ann/4000", "1"],
             "C": ["biome colour R", "G", "B (linear albedo)", "1"],
+            "B_alpha": "cell mean land height km" if a.elev else "none",
             "D": ["vegetation colour x cover R", "G", "B", "bare fraction"],
             "created": time.strftime("%Y-%m-%d %H:%M:%S")}
     json.dump(meta, open(os.path.join(a.out_dir, "climate.json"), "w"), indent=2)

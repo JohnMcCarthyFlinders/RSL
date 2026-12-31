@@ -261,3 +261,29 @@ The shader writes AOVs `pl_height_above_sea_m`, `pl_land` and
    for example monsoon Sahul versus glacial Beringia.
 5. **Rivers and palaeochannels, ocean, clouds, atmosphere, flat-map and
    regional scenes.**
+
+**Palaeorivers (stage 5, first pass).** `build_rivers.py` routes water once
+over today's land and seafloor (1′ block minimum of GEBCO, the same grid as
+the flood layer), with today's rivers from HydroRIVERS (Lehner & Grill 2013)
+lowered into the land for the routing so they sit where they really are.
+The ocean below the curve's lowest sea level and today's endorheic sinks
+(Kati Thanda, the Caspian, Lake Chad) are the outlets; water crossing a
+closed shelf basin runs through it and leaves over its sill. Flats drain
+towards lower and away from higher ground (no ruler-straight channels).
+Discharge is the accumulated runoff of Beyer et al. (2020) at every time
+step (Thornthwaite + Budyko), so rivers shrink and grow with climate. The
+shader draws a river where the ground is above the sea of the time, outside
+lakes and ice, w = 7√Q m wide times `pl_river_width_scale`, in the shared
+modelled-water look. It writes its own cube tiles and prints an
+angular-river check for flat shelves.
+```
+pip install numba pyshp netCDF4
+python globe\pipeline\build_rivers.py C:\globe\src\gebco2026_subice.npy C:\globe\tiles --climate C:\globe\src\climate\LateQuaternary_Environment.nc --hydrorivers C:\globe\src\hydrorivers\HydroRIVERS_v10.shp --workers 24
+```
+Settings: `pl_show_rivers`, `pl_river_width_scale` and `pl_river_min_q_m3s`
+(whole-globe views: 20 and 300 m³/s, the defaults, so only the largest rivers
+show; regional views: 1, true width, and about 5 m³/s), `pl_river_depth_m`
+(18, water tone).
+Limitations: today's seafloor only (buried valleys don't show), positions on
+flat shelves are indicative, ice sheets don't yet reroute rivers (rivers are
+hidden under ice), runoff is a simple proxy.

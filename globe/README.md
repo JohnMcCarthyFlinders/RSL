@@ -239,7 +239,8 @@ keyframed in Blender without rebuilding.
   shader works out how much air each view ray crosses (exponential air, 8 km
   Rayleigh and 1.2 km aerosol scale heights, Chapman function after Schuler
   2012), adds the single-scattered sunlight (Rayleigh and aerosol phase
-  functions, sunlight reddened by its own path, ozone absorption) and dims
+  functions, sunlight reddened by its own path and by ozone, a rough
+  multiple-scattering fill) and dims
   what lies behind. Nothing is ray-marched, so it adds no noise and almost no
   render time. The inner disc stays clear (`pl_atmo_clear`,
   `pl_atmo_nadir_haze` 0), so the approved colours seen from above are
@@ -259,7 +260,7 @@ keyframed in Blender without rebuilding.
   `pl_cloud_drift_deg` and re-forms by `pl_cloud_evolve` per ka (one frame),
   so an animation shows slow, gentle change; it is illustrative, not modelled
   weather. The layer sits `pl_cloud_height_km` (6, true km) above the regional
-  mean ground, which is exaggerated like the relief, so it drapes over high
+  mean ground (and never below the local peaks), which is exaggerated like the relief, so it drapes over high
   country and sits only a few km above the sea at the limb. Clouds cast
   shadows (`pl_cloud_shadow`).
 * **Stars.** `pipeline/build_star_map.py` writes `tiles/stars.exr` from the
@@ -285,10 +286,12 @@ keyframed in Blender without rebuilding.
 | `pl_atmosphere` / `pl_clouds` / `pl_stars` | 1 | on/off |
 | `pl_atmo_strength` | 1 | brightness of the air glow |
 | `pl_atmo_thickness` | 1 | widens the glow band at the limb (1 = real scale heights) |
-| `pl_atmo_clear` | 1.5 | size of the clear inner disc (higher = clearer) |
+| `pl_atmo_clear` | 3 | size of the clear inner disc (higher = clearer) |
 | `pl_atmo_nadir_haze` | 0 | haze straight down (1 = physical) |
 | `pl_atmo_haze` | 1 | dust and aerosol amount |
 | `pl_cloud_cover` | 0.10 | fraction of the globe under cloud |
+| `pl_cloud_wisp` | 1 | how much thin cloud breaks into wisps (0 = smooth edges) |
+| `pl_atmo_multiple` | 0.5 | pale blue fill where the air is thick (horizon) |
 | `pl_cloud_drift_deg`, `pl_cloud_evolve` | 0.3, 0.04 | motion per ka (= per frame) |
 | `pl_cloud_height_km` | 6 | above the regional ground |
 | `pl_star_brightness` | 3 | star exposure |
@@ -297,6 +300,9 @@ keyframed in Blender without rebuilding.
 
 Low cameras: the sky shells reach about 160 km at vertical exaggeration 10;
 for a camera below that, build with `--no-atmosphere --no-clouds`.
+`--tilt 62 --heading 135` tips the camera from straight down to look at the
+horizon; a sun from the side (`--sun`) shows the relief, and `--level L0`
+gives sharper ground for such close views.
 
 ## Roadmap
 

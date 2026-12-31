@@ -230,7 +230,7 @@ def main():
     ap.add_argument("--sigma-px", type=float, default=0.55, help="star size (Gaussian sigma, pixels)")
     ap.add_argument("--epoch-ka", type=float, default=0.0, help="move stars by their space motion to this age")
     ap.add_argument("--milky-way", default=None, help="optional all-sky photo in galactic equirectangular")
-    ap.add_argument("--milky-way-level", type=float, default=0.004,
+    ap.add_argument("--milky-way-level", type=float, default=0.0015,
                     help="diffuse Milky Way brightness relative to a magnitude-0 star pixel")
     a = ap.parse_args()
 

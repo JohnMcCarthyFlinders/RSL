@@ -504,8 +504,14 @@ def load_udim(tiles_dir, stem):
     if missing:
         raise SystemExit(f"{stem}: missing tiles {missing}")
     name = f"PL_{stem}"
+    udim_path = os.path.join(tiles_dir, f"{stem}.<UDIM>.exr")
     if name in bpy.data.images:
-        bpy.data.images.remove(bpy.data.images[name])
+        old = bpy.data.images[name]
+        if bpy.path.abspath(old.filepath) == udim_path and old.source == "TILED":
+            # already loaded in this build (e.g. --proxy L2 after the smooth
+            # L2 layer): removing it would leave the first user's nodes empty
+            return old, meta
+        bpy.data.images.remove(old)
     img = bpy.data.images.load(path, check_existing=False)
     img.name = name
     img.source = "TILED"
@@ -1516,17 +1522,19 @@ SCENE_PROPS = {
     "pl_atmosphere": (1.0, 0.0, 1.0, "1 = atmosphere glow and haze on, 0 = off"),
     "pl_atmo_strength": (1.0, 0.0, 5.0, "Brightness of the scattered light in the air (1 = single scattering)"),
     "pl_atmo_nadir_haze": (0.0, 0.0, 1.0, "Haze looking straight down: 0 = none (surface colours exactly as approved), 1 = physical"),
-    "pl_atmo_clear": (1.5, 0.0, 20.0, "Clear core: haze fades in only where the view crosses this many extra air masses (1.5 = about 65 deg from straight down)"),
+    "pl_atmo_clear": (3.0, 0.0, 20.0, "Clear core: haze fades in only where the view crosses this many extra air masses (3 = about 75 deg from straight down)"),
     "pl_atmo_thickness": (1.0, 0.2, 5.0, "Scale heights x this: above 1 widens the glow band at the horizon"),
     "pl_atmo_density": (1.0, 0.0, 5.0, "Air (Rayleigh, blue) amount x this"),
     "pl_atmo_haze": (1.0, 0.0, 10.0, "Aerosol (dust, haze; whitish, glows round the sun) amount x this"),
     "pl_atmo_ozone": (1.0, 0.0, 5.0, "Ozone amount x this: absorbs orange light, keeps the limb and twilight blue"),
+    "pl_atmo_multiple": (0.5, 0.0, 5.0, "Multiple-scattering fill: pale blue haze where the air is thick (horizon, limb)"),
     "pl_airglow": (0.0, 0.0, 10.0, "Faint green airglow line on the night-side limb (0 = off; real airglow is far fainter than day)"),
     # clouds
     "pl_clouds": (1.0, 0.0, 1.0, "1 = clouds on, 0 = off"),
     "pl_cloud_cover": (0.10, 0.0, 1.0, "Fraction of the globe under cloud (0.10 leaves about 90% of the surface in view)"),
     "pl_cloud_opacity": (0.9, 0.0, 1.0, "How fully a thick cloud hides the ground"),
-    "pl_cloud_softness": (0.025, 0.002, 0.3, "Cloud edges: higher = softer, wispier"),
+    "pl_cloud_wisp": (1.0, 0.0, 3.0, "How much thin cloud breaks into wisps and small cells (0 = smooth edges)"),
+    "pl_cloud_softness": (0.03, 0.002, 0.3, "Cloud edges: higher = softer, wispier"),
     "pl_cloud_scale": (3.0, 0.5, 20.0, "Cloud pattern scale: higher = smaller cloud systems"),
     "pl_cloud_pattern": (1.0, 0.0, 3.0, "Strength of the real latitude pattern (cloudy equator and storm tracks, clear subtropics)"),
     "pl_cloud_height_km": (6.0, 0.5, 20.0, "Cloud layer height above the regional ground (true km; the ground itself is exaggerated)"),
@@ -1693,7 +1701,7 @@ def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens
 
 RAYLEIGH_TAU = (0.046, 0.108, 0.265)   # vertical optical depth at 680/550/440 nm
 OZONE_TAU = (0.020, 0.035, 0.001)       # Chappuis band, vertical (makes the limb and twilight blue)
-MIE_TAU = 0.05                          # clear-sky aerosol optical depth
+MIE_TAU = 0.03                          # clear-sky aerosol optical depth
 MIE_G = 0.76
 MIE_ALBEDO = 0.9
 SUN_RADIUS_RAD = math.radians(0.2665)
@@ -1753,16 +1761,12 @@ def build_atmosphere_material():
     tauR = b.vmath("SCALE", RAYLEIGH_TAU, scale=b.mul(dens, view_column(HR)))
     tauM = b.mul(b.mul(MIE_TAU, haze), view_column(HM))
     tauT = b.vmath("ADD", tauR, tauM)
-    # ozone layer (10-40 km): thin-shell slant factor for rays to the ground,
-    # chord length through the layer for rays past the limb
+    # Ozone is left out of the view path: over land near the horizon it tints
+    # the ground purple, which photographs don't show (multiple scattering
+    # fills it in).  It stays in the sunlight path, for the blue twilight band.
+    T_air = _vexp_neg(b, tauT)
+    T = T_air
     oz = b.attr("pl_atmo_ozone")
-    o_ground = b.div(1.0, b.math("SQRT", b.add(b.mul(mu_g, mu_g), 50.0 / Rk)))
-    o_limb = b.div(b.mul(2.0, b.sub(b.math("SQRT", b.mul(2 * Rk, b.mx(b.sub(40.0, hb), 0.0))),
-                                    b.math("SQRT", b.mul(2 * Rk, b.mx(b.sub(10.0, hb), 0.0))))), 30.0)
-    o_col = b.add(o_limb, b.mul(hit, b.sub(o_ground, o_limb)))
-    tauO = b.vmath("SCALE", OZONE_TAU, scale=b.mul(oz, o_col))
-    T_air = _vexp_neg(b, tauT)                         # scattering part, for the in-scattered light
-    T = _vexp_neg(b, b.vmath("ADD", tauT, tauO))        # all extinction, for what lies behind
 
     # where the light is scattered: the ground point, or the limb's tangent point
     tq = b.sub(tstar, b.mul(mu_g, R_BU))
@@ -1799,6 +1803,11 @@ def build_atmosphere_material():
     frac = b.vmath("DIVIDE", scat, b.vmath("ADD", tauT, (1e-6, 1e-6, 1e-6)))
     L = b.vmath("MULTIPLY", frac, b.vmath("SUBTRACT", (1.0, 1.0, 1.0), T_air))
     L = b.vmath("MULTIPLY", L, Ts)
+    # multiple scattering, roughly: light scattered more than once fills in
+    # what extinction removes with a pale blue haze, so far clouds and land
+    # near the horizon read blue-white rather than sunset-tan
+    ms = b.vmath("MULTIPLY", (0.06, 0.075, 0.095), b.vmath("SUBTRACT", (1.0, 1.0, 1.0), T_air))
+    L = b.vmath("ADD", L, b.vmath("SCALE", ms, scale=b.attr("pl_atmo_multiple")))
     L = b.vmath("SCALE", L, scale=b.mul(b.mul(math.pi, b.attr("pl_atmo_strength")), lit))
     # airglow: the faint green line seen on the night-side limb from orbit
     ag = b.mul(b.mul(b.attr("pl_airglow"), b.sub(1.0, lit)), b.sub(1.0, hit))
@@ -1828,6 +1837,7 @@ def build_atmosphere_material():
 # Cloud cover: threshold of the cloud field that leaves the given fraction of
 # the globe (area-weighted) cloudy.  Measured from the shader's own field
 # (equirectangular render of the field over frames 1, 30, 60 and 101).
+CLOUD_THR_SHIFT = 2.5
 CLOUD_COVER_TABLE = [(0.0, 0.83), (0.02, 0.668), (0.05, 0.6375), (0.1, 0.609), (0.2, 0.575),
                      (0.3, 0.550), (0.5, 0.510), (0.7, 0.469), (0.9, 0.410), (1.0, 0.20)]
 
@@ -1897,14 +1907,23 @@ def build_cloud_material():
         cv.points.new(*p)
     cm.update()
     soft = b.attr("pl_cloud_softness")
-    thr = b.sub(fc.outputs["Value"], b.mul(0.5, soft))     # half the soft edge counts as cloud
-    edge = _smooth(b, dd, thr, b.add(thr, soft))
-    thick = _smooth(b, dd, thr, b.add(thr, b.mul(4.0, soft)))
-    alpha = b.mul(edge, b.add(0.45, b.mul(0.55, thick)))
+    thr = b.sub(fc.outputs["Value"], b.mul(CLOUD_THR_SHIFT, soft))
+    core = _smooth(b, dd, thr, b.add(thr, b.mul(3.0, soft)))
+    thick = _smooth(b, dd, thr, b.add(thr, b.mul(6.0, soft)))
+    # thin parts break into wisps and small cells; thick parts stay solid
+    fine = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    b.feed(fine.inputs["Vector"], b.vmath("ADD", nw, b.vmath("SCALE", wv, scale=0.6)))
+    b.feed(fine.inputs["W"], b.add(W, 9.4))
+    b.feed(fine.inputs["Scale"], b.mul(b.attr("pl_cloud_scale"), 30.0))
+    fine.inputs["Detail"].default_value = 6.0
+    fine.inputs["Roughness"].default_value = 0.7
+    brk = b.clamp(b.add(b.mul(b.sub(fine.outputs["Fac"], 0.5), b.mul(4.0, b.attr("pl_cloud_wisp"))),
+                        b.mul(core, 2.2)), 0.0, 1.0)
+    alpha = b.mul(b.mul(core, brk), b.add(0.55, b.mul(0.45, thick)))
     # cirrus: thin streaks stretched east-west
     ci = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
     nw2 = b.vmath("ADD", nr, b.vmath("SCALE", wv, scale=1.4))
-    b.feed(ci.inputs["Vector"], b.vmath("MULTIPLY", nw2, (4.0, 4.0, 14.0)))
+    b.feed(ci.inputs["Vector"], b.vmath("MULTIPLY", nw2, (4.0, 4.0, 9.0)))
     b.feed(ci.inputs["W"], b.add(W, 3.7))
     ci.inputs["Scale"].default_value = 1.0
     ci.inputs["Detail"].default_value = 6.0
@@ -1949,7 +1968,14 @@ def build_cloud_material():
     el.node_tree = bpy.data.node_groups[eg]
     b.feed(el.inputs["Direction"], P)
     b.feed(el.inputs["Band"], b.attr("pl_seam_band_texels"))
-    ground_m = b.mx(b.add(el.outputs["Value"], b.attr("pl_gia_uniform_m")), b.attr("pl_sea_level_m"))
+    loc = b.node("ShaderNodeGroup", label="local ground height")
+    loc.node_tree = bpy.data.node_groups["PL Elevation"]
+    b.feed(loc.inputs["Direction"], P)
+    b.feed(loc.inputs["Band"], b.attr("pl_seam_band_texels"))
+    # never below the local peaks, so exaggerated islands and ridges don't
+    # poke through the layer
+    ground_m = b.mx(b.mx(el.outputs["Value"], loc.outputs["Value"]), b.sub(b.attr("pl_sea_level_m"), b.attr("pl_gia_uniform_m")))
+    ground_m = b.add(ground_m, b.attr("pl_gia_uniform_m"))
     alt_m = b.add(b.mul(ground_m, b.attr("pl_vertical_exaggeration")), b.mul(b.attr("pl_cloud_height_km"), 1000.0))
     r_t = b.mul(R_BU, b.add(1.0, b.div(alt_m, R_EARTH_M)))
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
@@ -2020,7 +2046,7 @@ def setup_world(scene, stars_img):
     sky = b.node("ShaderNodeBackground")
     sky.inputs["Color"].default_value = SKY_RGB + (1.0,)
     b.feed(sky.inputs["Strength"], b.mul(SKY_STRENGTH, w))
-    col = b.comb(0.002, 0.003, 0.006)
+    col = b.comb(0.0, 0.0, 0.0)            # space is black
     if stars_img is not None:
         # Earth-fixed direction -> J2000 equatorial: turn by the sidereal angle,
         # and (optional) undo precession of the axis about the ecliptic pole
@@ -2200,7 +2226,7 @@ def add_sky_shells(scene, ve, subdiv, cloud_km=None, dicing_px=1.0):
     mod.levels = mod.render_levels = 1
     mod.use_adaptive_subdivision = True
     mod.adaptive_space = "PIXEL"
-    mod.adaptive_pixel_size = max(4.0, dicing_px)     # the layer follows only the regional relief
+    mod.adaptive_pixel_size = max(2.0, dicing_px)     # fine enough to follow the peaks it rises over
     made["PL_Clouds"] = cl
     at = make_cube_sphere("PL_Atmosphere", subdiv, R_BU + top_km / 1000.0)
     at.data.materials.append(build_atmosphere_material())

@@ -504,8 +504,16 @@ def load_udim(tiles_dir, stem):
     if missing:
         raise SystemExit(f"{stem}: missing tiles {missing}")
     name = f"PL_{stem}"
+    udim_path = os.path.join(tiles_dir, f"{stem}.<UDIM>.exr")
     if name in bpy.data.images:
-        bpy.data.images.remove(bpy.data.images[name])
+        old = bpy.data.images[name]
+        same = (os.path.normcase(os.path.abspath(bpy.path.abspath(old.filepath)))
+                == os.path.normcase(os.path.abspath(udim_path)))
+        if same and old.source == "TILED":
+            # already loaded in this build (e.g. --proxy L2 after the smooth
+            # L2 layer): removing it would leave the first user's nodes empty
+            return old, meta
+        bpy.data.images.remove(old)
     img = bpy.data.images.load(path, check_existing=False)
     img.name = name
     img.source = "TILED"

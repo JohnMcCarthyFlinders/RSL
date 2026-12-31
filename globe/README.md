@@ -190,6 +190,22 @@ the L2 regional mean, and slope) add the fine detail. Settings:
 `pl_use_climate`, `pl_land_greenness`, `pl_soil_redness`,
 `pl_landform_strength`, `pl_land_mottle` (off).
 
+**Ground colour and snow (stage 2b).** Build the climate layers with
+`--elev C:\globe\src\gebco2026_subice.npy`, so each climate cell knows its
+mean land height; snow and ice are then placed by temperature at each
+point's own GEBCO height (lapse rate 6.5 °C/km). Bare-ground colour comes
+from NASA Blue Marble Next Generation (Stöckli et al. 2005): pixels where
+today's modelled vegetation is sparse give the ground colour, with the
+vegetation share removed; elsewhere, and offshore, it is filled from the
+nearest bare ground and held fixed through time. Each age's vegetation
+(Beyer leaf area) is laid over it.
+```
+pip install tifffile
+python globe\pipeline\build_ground_colour.py C:\globe\src\bluemarble\world.200408.3x5400x2700_geo.tif C:\globe\src\climate\LateQuaternary_Environment.nc C:\globe\tiles
+```
+Settings: `pl_use_ground_colour` (1 Blue Marble ground, 0 one colour per
+vegetation type), `pl_climate_warp_deg` (irregular zone edges, 0.6).
+
 **On-screen age.** Every .blend built by the script has a small white label
 in the bottom-left corner of the camera view: age in ka and sea level. It is
 geometry parented to the camera and driven by simple drivers (no Python), so

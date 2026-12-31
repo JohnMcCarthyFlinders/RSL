@@ -124,11 +124,17 @@
         rainfall +26%), while the evidence describes a cold, dusty full glacial (De Deckker et al. 2019),
         though inland moisture records for that time are sparse. Inland vegetation barely changes at any age:
         76–92% of Australia is desert or shrubland at every step. The model also leaves most exposed shelf without vegetation: at 21 ka,
-        58% of the exposed Sahul and Sunda shelf has climate values but no vegetation class. These gaps will be
-        filled by one global rule: each gets the vegetation of the land with the most similar modelled climate
-        at the same date. Copying the nearest land cell instead would leave a visible fringe, because vegetation
-        follows latitude and rainfall patterns, such as wetter west-facing coasts, rather than distance. The
-        filled shelf vegetation is an estimate, not model output. The model shows potential
+        58% of the exposed Sahul and Sunda shelf has climate values but no vegetation class. These gaps are filled
+        by one rule worldwide: each shelf cell takes the most common vegetation among the 7 present-day land
+        cells whose modelled climate best matches its own at the same date, with nearby cells preferred. The
+        match uses annual, warmest-month and coldest-month temperature, annual and driest-month rainfall, and
+        rainfall seasonality, and land ice is never copied onto the shelf. Copying the nearest land cell instead
+        would leave a visible fringe. Two limits remain. The model's shelf climate is today's coastal climate
+        spread offshore plus the modelled change, so contrasts such as wetter west-facing coasts are only as good
+        as the climate model's, and the shelf mostly inherits the nearest coast's present-day pattern. A slight
+        edge also remains where filled cells meet modelled ones (vegetation changes between neighbouring cells
+        34% of the time there, against 22% elsewhere), which blending in the shaders softens. The filled shelf
+        vegetation is an estimate, not model output. The model shows potential
         natural vegetation only, so any land cover built from it will be labelled as modelled.</li>
       <li><strong>Ice sheets are not drawn yet.</strong> The sub-ice grid shows rock under today's ice
         sheets, and a placeholder snowline colours high and polar ground white.</li>

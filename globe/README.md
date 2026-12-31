@@ -266,9 +266,10 @@ angular-river check for flat shelves.
 pip install numba pyshp netCDF4
 python globe\pipeline\build_rivers.py C:\globe\src\gebco2026_subice.npy C:\globe\tiles --climate C:\globe\src\climate\LateQuaternary_Environment.nc --hydrorivers C:\globe\src\hydrorivers\HydroRIVERS_v10.shp --workers 24
 ```
-Settings: `pl_show_rivers`, `pl_river_width_scale` (1 = true width for
-regional views; about 60 so rivers show on whole-continent views),
-`pl_river_min_q_m3s` (5), `pl_river_depth_m` (18, water tone).
+Settings: `pl_show_rivers`, `pl_river_width_scale` and `pl_river_min_q_m3s`
+(whole-globe views: 20 and 300 m³/s, the defaults, so only the largest rivers
+show; regional views: 1, true width, and about 5 m³/s), `pl_river_depth_m`
+(18, water tone).
 Limitations: today's seafloor only (buried valleys don't show), positions on
 flat shelves are indicative, ice sheets don't yet reroute rivers (rivers are
 hidden under ice), runoff is a simple proxy.

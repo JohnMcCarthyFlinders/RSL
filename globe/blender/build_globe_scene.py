@@ -1359,8 +1359,8 @@ RIVER_TEXEL_M = [5000.0]   # set by main() from the river layers
 
 SCENE_PROPS = {
     "pl_show_rivers": (1.0, 0.0, 1.0, "1 = draw palaeorivers (needs the river layers from build_rivers.py)"),
-    "pl_river_width_scale": (1.0, 0.0, 50.0, "River width x this: 1 = true width (w = 7 sqrt(Q) m, for regional views); 3-6 so rivers show on whole-globe views"),
-    "pl_river_min_q_m3s": (5.0, 0.0, 10000.0, "Smallest mean discharge drawn as a river (m3/s)"),
+    "pl_river_width_scale": (20.0, 0.0, 100.0, "River width x this: 20 for whole-globe views (largest rivers only, with pl_river_min_q_m3s 300); 1 = true width (w = 7 sqrt(Q) m) for regional views"),
+    "pl_river_min_q_m3s": (300.0, 0.0, 10000.0, "Smallest mean discharge drawn as a river (m3/s): 300 for whole-globe views, about 5 for regional views"),
     "pl_river_depth_m": (18.0, 0.1, 100.0, "Depth used for the river water's tone (shallow = paler; ~18 gives the mid-tone of big rivers from orbit)"),
     "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
@@ -1733,7 +1733,7 @@ def main(argv):
     ap.add_argument("--no-label", action="store_true", help="no on-screen ka / sea-level counter")
     ap.add_argument("--water-opacity", type=float, default=None)
     ap.add_argument("--river-width-scale", type=float, default=None,
-                    help="rivers drawn this many times their true width (default 1)")
+                    help="rivers drawn this many times their true width (default 20, whole-globe; 1 for regional)")
     ap.add_argument("--fresh", action="store_true", help="start from an empty scene")
     ap.add_argument("--out", default=None, help="save .blend here")
     ap.add_argument("--render", default=None, help="render the current frame to this image")

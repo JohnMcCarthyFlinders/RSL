@@ -51,7 +51,7 @@ from scipy.spatial import cKDTree
 TREE = np.zeros(29, np.float32)
 TREE[1:10] = 1.0
 TREE[10:12] = 0.9
-TREE[12] = 0.35; TREE[13] = 0.25; TREE[14] = 0.2; TREE[15] = 0.6; TREE[16] = 0.35
+TREE[12] = 0.35; TREE[13] = 0.25; TREE[14] = 0.2; TREE[15] = 0.8; TREE[16] = 0.35
 TREE[17] = 0.5; TREE[18] = 0.4; TREE[19] = 0.05; TREE[20] = 0.05; TREE[21] = 0.0
 TREE[22:27] = 0.05; TREE[27] = 0.0; TREE[28] = 0.0
 
@@ -120,6 +120,7 @@ LAI_REF = np.array([0, 451, 409, 414, 279, 214, 226, 251, 251, 286, 226, 226, 40
 CANOPY_RGB = np.array([(0.035, 0.050, 0.015)] * 29, np.float32)
 CANOPY_RGB[1:12] = BIOME_RGB[1:12] * 0.97
 CANOPY_RGB[18] = (0.018, 0.030, 0.014)                   # boreal parkland
+CANOPY_RGB[[15, 17]] = (0.018, 0.028, 0.008)             # dark evergreen sclerophyll / conifer leaves
 CANOPY_RGB[[19, 20, 22, 23, 24, 25, 26]] = (0.060, 0.070, 0.030)  # grass, tundra
 
 

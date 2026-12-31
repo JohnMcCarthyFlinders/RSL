@@ -985,10 +985,26 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             gc = b.node("ShaderNodeGroup", label="Ground colour (Blue Marble)")
             gc.node_tree = bpy.data.node_groups["PL Ground Colour"]
             b.feed(gc.inputs["Direction"], P)
+            # Under vegetation, Blue Marble "ground" is estimated (filled or
+            # unmixed) and can come out too bright; there use the darker of
+            # it and the vegetation type's own calibrated ground colour,
+            # recovered as (biome colour - vegetation share) / bare fraction.
+            # In open country (deserts) the Blue Marble colour is used as is.
+            bare0 = clim.outputs["Bare fraction"]
+            own = b.vmath("DIVIDE", b.vmath("SUBTRACT", clim.outputs["Biome colour"], clim.outputs["Vegetation colour"]),
+                          b.comb(b.math("MAXIMUM", bare0, 0.05), b.math("MAXIMUM", bare0, 0.05),
+                                 b.math("MAXIMUM", bare0, 0.05)))
+            darker = b.vmath("MINIMUM", gc.outputs["Color"], b.vmath("MAXIMUM", own, (0.01, 0.01, 0.01)))
+            gsel = b.node("ShaderNodeMix", data_type="RGBA")
+            b.feed(gsel.inputs["Factor"], b.maprange(bare0, 0.75, 0.35, 0.0, 1.0, smooth=True))
+            b.feed(gsel.inputs[6], gc.outputs["Color"])
+            b.feed(gsel.inputs[7], darker)
             under = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
             b.feed(under.inputs["Factor"], 1.0)
-            b.feed(under.inputs[6], gc.outputs["Color"])
-            bf = clim.outputs["Bare fraction"]
+            b.feed(under.inputs[6], gsel.outputs[2])
+            # humid soils are darker (moisture, organic matter): the ground
+            # seen between plants darkens by up to 40% with rainfall
+            bf = b.mul(clim.outputs["Bare fraction"], b.sub(1.0, b.mul(clim.outputs["Wet"], 0.4)))
             b.feed(under.inputs[7], b.comb(bf, bf, bf))
             tot = b.node("ShaderNodeMix", data_type="RGBA", blend_type="ADD")
             b.feed(tot.inputs["Factor"], 1.0)
@@ -1442,6 +1458,13 @@ def main(argv):
     if a.fresh:
         bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
+    # Blender's start-up Cube, Light and Camera: at this scale (1 unit =
+    # 1000 km) the 1000 W start-up point light sits just above Europe and
+    # makes a yellow-white glare there, so remove them.
+    for nm, kind in (("Cube", "MESH"), ("Light", "LIGHT"), ("Camera", "CAMERA")):
+        ob = bpy.data.objects.get(nm)
+        if ob is not None and ob.type == kind:
+            bpy.data.objects.remove(ob, do_unlink=True)
     tiles = os.path.abspath(a.tiles)
     elev_img, elev_meta = load_udim(tiles, f"elev_{a.level}")
     flood_stem = next((f"flood_{lv}" for lv in (a.level, "L1", "L2")

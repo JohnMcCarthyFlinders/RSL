@@ -704,6 +704,117 @@ def possible_lake_factor(b, P, band, elev_value, land):
     return amt, depth, Fl
 
 
+def build_river_ratio_group(meta, img):
+    """PL River Ratio: discharge at the age / largest discharge, from the
+    0.5-degree time atlas of build_rivers.py (climate atlas layout), blended
+    between the two nearest 1 kyr frames."""
+    g, gi, go = new_group("PL River Ratio",
+                          [("Direction", "NodeSocketVector", (1, 0, 0)), ("Time ka", "NodeSocketFloat", 0.0)],
+                          [("Ratio", "NodeSocketFloat", None)])
+    b = NB(g)
+    W, H, pad = meta["frame_w"], meta["frame_h"], meta["pad"]
+    cols, rows = meta["cols"], meta["rows"]
+    fw, fh = W + 2 * pad, H + 2 * pad
+    AW, AH = cols * fw, rows * fh
+    res = meta["res_deg"]
+    d = b.vmath("NORMALIZE", gi.outputs["Direction"])
+    x, y, z = b.sep(d)
+    lon = b.math("DEGREES", b.math("ARCTAN2", y, x))
+    lat = b.math("DEGREES", b.math("ARCSINE", b.clamp(z, -1.0, 1.0)))
+    u = b.add(b.div(b.add(lon, 180.0), res), pad)
+    v = b.add(b.div(b.sub(90.0, lat), res), pad)
+    t = b.clamp(gi.outputs["Time ka"], 0.0, meta["frames"] - 1.0001)
+    i0 = b.floor(t)
+    f = b.sub(t, i0)
+    vals = []
+    for di in (0.0, 1.0):
+        i = b.add(i0, di)
+        r = b.floor(b.div(i, cols))
+        c = b.sub(i, b.mul(r, cols))
+        uv = b.comb(b.div(b.add(b.mul(c, fw), u), AW), b.sub(1.0, b.div(b.add(b.mul(r, fh), v), AH)), 0.0)
+        tex = b.node("ShaderNodeTexImage", interpolation="Linear", extension="EXTEND")
+        tex.image = img
+        b.feed(tex.inputs["Vector"], uv)
+        sp = b.node("ShaderNodeSeparateColor")
+        b.feed(sp.inputs[0], tex.outputs["Color"])
+        vals.append(sp.outputs[0])
+    b.t.links.new(b.add(vals[0], b.mul(f, b.sub(vals[1], vals[0]))), go.inputs["Ratio"])
+    return g
+
+
+def load_rivers(tiles_dir, level):
+    """River layers from build_rivers.py: builds PL River SD / UD / LQ and
+    PL River Ratio.  Returns the texel size (m) of the level used, or None."""
+    for nm in ("PL River SD", "PL River UD", "PL River LQ", "PL River Ratio"):
+        if nm in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups[nm])
+    mp = os.path.join(tiles_dir, "rivers.json")
+    if not os.path.exists(mp):
+        return None
+    lv = next((lv for lv in (level, "L1", "L0", "L2")
+               if os.path.exists(os.path.join(tiles_dir, f"river_sd_{lv}.json"))), None)
+    rpath = os.path.join(tiles_dir, "river_ratio.exr")
+    if lv is None or not os.path.exists(rpath):
+        return None
+    meta = json.load(open(mp))
+    texel = None
+    for key, nm in (("sd", "PL River SD"), ("ud", "PL River UD"), ("lq", "PL River LQ")):
+        img, m = load_udim(tiles_dir, f"river_{key}_{lv}")
+        build_lookup_group(nm, img, m)
+        texel = m.get("texel_m", 6371008.8 * math.pi / 2 / m["N"])
+    rimg = bpy.data.images.load(rpath, check_existing=True)
+    rimg.name = "PL_river_ratio"
+    rimg.colorspace_settings.name = "Non-Color"
+    build_river_ratio_group(meta["ratio_atlas"], rimg)
+    print("using river layers", f"river_*_{lv}", "texel", round(texel), "m")
+    return texel
+
+
+def river_factor(b, P, band, elev_value, texel_m):
+    """
+    (amount, depth) of palaeorivers at P.  One rule everywhere: the network
+    routed once on today's land and seafloor (build_rivers.py), drawn where
+    the ground is not sea at the time (own test from S and the flood level,
+    never pal.outputs, which would make a node loop), with width
+    w = 7 sqrt(Q) * pl_river_width_scale and Q = largest discharge x the
+    age's ratio.  Lakes, ice and the visibility cut are applied by the caller
+    and here.
+    """
+    if "PL River SD" not in bpy.data.node_groups:
+        return None, None
+
+    def look(name):
+        n = b.node("ShaderNodeGroup", label=name)
+        n.node_tree = bpy.data.node_groups[name]
+        b.feed(n.inputs["Direction"], P)
+        b.feed(n.inputs["Band"], band)
+        return n.outputs["Value"]
+
+    sd, ud, lq = look("PL River SD"), look("PL River UD"), look("PL River LQ")
+    rn = b.node("ShaderNodeGroup", label="River discharge ratio")
+    rn.node_tree = bpy.data.node_groups["PL River Ratio"]
+    b.feed(rn.inputs["Direction"], P)
+    b.feed(rn.inputs["Time ka"], b.attr("pl_time_ka"))
+    q = b.mul(b.math("POWER", 10.0, lq), b.mx(rn.outputs["Ratio"], 0.0))
+    half = b.mul(b.mul(b.math("SQRT", q), 3.5), b.attr("pl_river_width_scale"))
+    d = b.abs(sd)
+    aa = b.mx(b.mul(half, 0.35), 25.0)
+    amt = b.maprange(d, b.sub(half, aa), b.add(half, aa), 1.0, 0.0, smooth=True)
+    # the signed field is exact near a centreline; between two rivers it can
+    # pass through zero, but there the unsigned field stays large
+    amt = b.mul(amt, b.maprange(ud, b.add(half, 0.6 * texel_m), b.add(half, 0.9 * texel_m), 1.0, 0.0))
+    minq = b.mx(b.attr("pl_river_min_q_m3s"), 0.001)
+    amt = b.mul(amt, b.maprange(q, b.mul(minq, 0.5), minq, 0.0, 1.0, smooth=True))
+    # not where it is sea: below the sea level of the time and joined to the ocean
+    gia = b.attr("pl_gia_uniform_m")
+    s_eff = b.sub(b.attr("pl_sea_level_m"), gia)
+    below = b.math("LESS_THAN", elev_value, s_eff)
+    joined = b.math("GREATER_THAN", s_eff, flood_level_socket(b, P, band))
+    amt = b.mul(amt, b.sub(1.0, b.mul(below, joined)))
+    amt = b.mul(amt, b.attr("pl_show_rivers"))
+    return amt, b.attr("pl_river_depth_m")
+
+
 def load_climate(tiles_dir):
     """Climate atlases from build_climate_layers.py, or None."""
     mp = os.path.join(tiles_dir, "climate.json")
@@ -1161,7 +1272,20 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     cover = None
     if lake is not None:
         b.feed(pal.inputs["Lake level m"], b.add(b.mul(lake, b.add(lake_lvl, 1.0e5)), -1.0e5))
-        base, cover = modelled_water(b, base, lake, lake_depth, P)
+    # palaeorivers: same modelled-water look, never inside a lake or under
+    # ice, and never raising the surface (not fed to "Lake level m")
+    riv, riv_depth = river_factor(b, P, band, elev.outputs["Value"], RIVER_TEXEL_M[0])
+    if riv is not None:
+        riv = b.mul(riv, no_ice)
+        if lake is None:
+            lake, lake_depth = riv, riv_depth
+        else:
+            riv = b.mul(riv, b.sub(1.0, lake))
+            use_r = b.math("GREATER_THAN", riv, lake)
+            lake_depth = b.add(b.mul(use_r, riv_depth), b.mul(b.sub(1.0, use_r), lake_depth))
+            lake = b.mx(lake, riv)
+    if lake is not None:
+        base, cover = modelled_water(b, base, lake, b.mx(lake_depth, 0.0), P)
     if seabed_ao:
         # Optional occlusion on the seafloor (after John's flat-plane set-up):
         # hollows and channels darken, which reads well through shallow water.
@@ -1220,7 +1344,13 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
 # scene
 # ----------------------------------------------------------------------------
 
+RIVER_TEXEL_M = [5000.0]   # set by main() from the river layers
+
 SCENE_PROPS = {
+    "pl_show_rivers": (1.0, 0.0, 1.0, "1 = draw palaeorivers (needs the river layers from build_rivers.py)"),
+    "pl_river_width_scale": (1.0, 0.0, 50.0, "River width x this: 1 = true width (w = 7 sqrt(Q) m, for regional views); 3-6 so rivers show on whole-globe views"),
+    "pl_river_min_q_m3s": (5.0, 0.0, 10000.0, "Smallest mean discharge drawn as a river (m3/s)"),
+    "pl_river_depth_m": (3.0, 0.1, 50.0, "Depth used for the river water's tone (shallow = paler)"),
     "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
     "pl_soil_redness": (1.0, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),
@@ -1591,6 +1721,8 @@ def main(argv):
                     help="add ambient occlusion to the seafloor (costs render time)")
     ap.add_argument("--no-label", action="store_true", help="no on-screen ka / sea-level counter")
     ap.add_argument("--water-opacity", type=float, default=None)
+    ap.add_argument("--river-width-scale", type=float, default=None,
+                    help="rivers drawn this many times their true width (default 1)")
     ap.add_argument("--fresh", action="store_true", help="start from an empty scene")
     ap.add_argument("--out", default=None, help="save .blend here")
     ap.add_argument("--render", default=None, help="render the current frame to this image")
@@ -1671,6 +1803,9 @@ def main(argv):
             aimg, ameta = load_udim(tiles, area_stem)
             build_lookup_group("PL Possible Lake Area", aimg, ameta)
             print("using possible-lake size layer", area_stem)
+    rt = load_rivers(tiles, a.level)
+    if rt:
+        RIVER_TEXEL_M[0] = rt
     if a.proxy:
         load_udim(tiles, f"elev_{a.proxy}")
 
@@ -1728,6 +1863,8 @@ def main(argv):
         bake_curve(scene, a.curve, a.frames_per_kyr)
     elif a.sea_level is not None:
         scene["pl_sea_level_m"] = a.sea_level
+    if a.river_width_scale is not None:
+        scene["pl_river_width_scale"] = a.river_width_scale
     if a.water_opacity is not None:
         scene["pl_water_opacity"] = a.water_opacity
     txt = bpy.data.texts.get("pl_switch_lod.py") or bpy.data.texts.new("pl_switch_lod.py")

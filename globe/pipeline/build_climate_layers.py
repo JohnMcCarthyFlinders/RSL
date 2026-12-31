@@ -32,6 +32,7 @@ What it does, in order:
    clamped border around every frame so bilinear lookups never bleed:
      climate_A.exr  R cover, G tree, B cold, A ice
      climate_B.exr  R wet, G mean annual temperature / 40, B rainfall / 4000 mm, A 1
+     climate_C.exr  RGB colour of the biome as seen from orbit (BIOME_RGB), A 1
    plus climate.json describing the layout.  These are small (about 100 MB)
    and also suit the later online viewer.
 """
@@ -53,6 +54,44 @@ TREE[10:12] = 0.9
 TREE[12] = 0.35; TREE[13] = 0.25; TREE[14] = 0.2; TREE[15] = 0.6; TREE[16] = 0.35
 TREE[17] = 0.5; TREE[18] = 0.4; TREE[19] = 0.05; TREE[20] = 0.05; TREE[21] = 0.0
 TREE[22:27] = 0.05; TREE[27] = 0.0; TREE[28] = 0.0
+
+# Colour of each BIOME4 class as seen from orbit (linear RGB albedo, for a
+# sun of strength pi straight overhead).  Classes found in Australia were
+# set from the median colour of that class at 0 ka in a true-colour
+# satellite mosaic of Australia; farmland-dominated classes use the darker
+# 25th percentile so that crop and pasture greens are not taken as natural
+# vegetation.  Other classes follow the same scale from global imagery.
+BIOME_RGB = np.array([
+    (0.20, 0.15, 0.08),    # 0 water bodies (only where unfilled)
+    (0.020, 0.040, 0.010),  # 1 tropical evergreen forest
+    (0.025, 0.042, 0.010),  # 2 tropical semi-deciduous forest
+    (0.037, 0.047, 0.010),  # 3 tropical deciduous forest / woodland  [AU median]
+    (0.035, 0.055, 0.018),  # 4 temperate deciduous forest
+    (0.025, 0.040, 0.010),  # 5 temperate conifer forest               [AU p25-median]
+    (0.030, 0.045, 0.012),  # 6 warm mixed forest                      [AU p25-median]
+    (0.025, 0.040, 0.015),  # 7 cool mixed forest
+    (0.018, 0.030, 0.014),  # 8 cool conifer forest
+    (0.020, 0.032, 0.015),  # 9 cold mixed forest
+    (0.015, 0.025, 0.013),  # 10 evergreen taiga / montane forest
+    (0.025, 0.035, 0.018),  # 11 deciduous taiga / montane forest
+    (0.074, 0.072, 0.019),  # 12 tropical savanna                      [AU median]
+    (0.200, 0.130, 0.053),  # 13 tropical xerophytic shrubland         [AU median]
+    (0.180, 0.130, 0.060),  # 14 temperate xerophytic shrubland
+    (0.061, 0.068, 0.017),  # 15 temperate sclerophyll woodland        [AU p25]
+    (0.080, 0.080, 0.030),  # 16 temperate broadleaved savanna
+    (0.069, 0.066, 0.014),  # 17 open conifer woodland                 [AU p25]
+    (0.060, 0.070, 0.040),  # 18 boreal parkland
+    (0.130, 0.120, 0.040),  # 19 tropical grassland                    [AU, between median and p25]
+    (0.120, 0.120, 0.050),  # 20 temperate grassland
+    (0.287, 0.136, 0.063),  # 21 desert                                [AU median]
+    (0.150, 0.140, 0.090),  # 22 steppe tundra
+    (0.090, 0.090, 0.060),  # 23 shrub tundra
+    (0.110, 0.100, 0.070),  # 24 dwarf shrub tundra
+    (0.130, 0.120, 0.090),  # 25 prostrate shrub tundra
+    (0.160, 0.150, 0.120),  # 26 cushion forb, lichen, moss tundra
+    (0.330, 0.220, 0.110),  # 27 barren (sand seas: Sahara, Arabia)
+    (0.800, 0.830, 0.880),  # 28 land ice
+], np.float32)
 
 FILL_VARS = ["BIO1", "BIO5", "BIO6", "BIO12", "BIO14", "BIO15"]
 PAD = 2
@@ -100,7 +139,8 @@ def encode(biome, lai, t_ann, p_ann):
     wet = smoothstep(np.log(150.0), np.log(1800.0), np.log(np.maximum(np.nan_to_num(p_ann), 1.0)))
     tn = np.nan_to_num(t_ann) / 40.0
     pn = np.nan_to_num(p_ann) / 4000.0
-    out = np.stack([cover, tree, cold, ice, wet, tn, pn], 0).astype(np.float32)
+    rgb = BIOME_RGB[bi].transpose(2, 0, 1)
+    out = np.concatenate([np.stack([cover, tree, cold, ice, wet, tn, pn], 0), rgb], 0).astype(np.float32)
     out[:, ~land] = np.nan
     return out
 
@@ -172,6 +212,7 @@ def main(argv=None):
     full[:, :, H0:] = frames[:, :, ::-1][:, :, -1:]  # placeholder, then ice
     full[:, 0, H0:] = 0.0; full[:, 1, H0:] = 0.0; full[:, 2, H0:] = 1.0; full[:, 3, H0:] = 1.0
     full[:, 4, H0:] = 0.0; full[:, 5, H0:] = -0.5; full[:, 6, H0:] = 0.02
+    full[:, 7:10, H0:] = BIOME_RGB[28][:, None, None]
 
     n = full.shape[0]
     cols = int(np.ceil(np.sqrt(n * (H + 2 * PAD) / (W + 2 * PAD))))
@@ -190,7 +231,8 @@ def main(argv=None):
         return img
 
     import OpenEXR
-    for name, chans in (("climate_A.exr", [0, 1, 2, 3]), ("climate_B.exr", [4, 5, 6])):
+    for name, chans in (("climate_A.exr", [0, 1, 2, 3]), ("climate_B.exr", [4, 5, 6]),
+                        ("climate_C.exr", [7, 8, 9])):
         img = atlas(chans).astype(np.float16)
         hdr = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
         with OpenEXR.File(hdr, {"RGBA": img}) as ex:
@@ -200,6 +242,7 @@ def main(argv=None):
             "frame_w": W, "frame_h": H, "pad": PAD, "lon0": -180.0, "lat_top": 90.0, "res_deg": res,
             "smooth_kyr": a.smooth_kyr, "shelf_fill": "k=7 climate analogues, geo=6",
             "A": ["cover", "tree", "cold", "ice"], "B": ["wet", "t_ann/40", "p_ann/4000", "1"],
+            "C": ["biome colour R", "G", "B (linear albedo)", "1"],
             "created": time.strftime("%Y-%m-%d %H:%M:%S")}
     json.dump(meta, open(os.path.join(a.out_dir, "climate.json"), "w"), indent=2)
     print(f"wrote climate_A.exr, climate_B.exr ({rows * fh} x {cols * fw}), climate.json in {time.time() - t0:.0f}s")

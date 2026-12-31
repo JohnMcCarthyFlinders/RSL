@@ -181,6 +181,13 @@ def _despike_once(g, P_today, win, wet_mm, frac, dry_mm):
     with np.errstate(invalid="ignore"):
         bad = (land & (med > wet_mm) & (P < frac * med) & (P < dry_mm)
                & (np.nan_to_num(P_today) > wet_mm) & (g["biome"] != 28))
+        # same test on the change since today (P / P_today), for small
+        # islands and peninsulas whose 7 x 7 window is mostly sea
+        r = P / np.where(P_today > 0, P_today, np.nan)
+        rw = np.pad(np.concatenate([r[:, -pad:], r, r[:, :pad]], 1), ((pad, pad), (0, 0)), constant_values=np.nan)
+        rmed = np.nanmedian(sliding_window_view(rw, (win, win)).reshape(P.shape[0], P.shape[1], -1), -1)
+        bad |= (land & (r < 0.3 * rmed) & (rmed > 0.5) & (P < dry_mm)
+                & (np.nan_to_num(P_today) > wet_mm) & (g["biome"] != 28))
     n = int(bad.sum())
     if n:
         good = land & ~bad

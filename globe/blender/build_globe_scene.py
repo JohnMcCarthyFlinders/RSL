@@ -1361,7 +1361,7 @@ SCENE_PROPS = {
     "pl_show_rivers": (1.0, 0.0, 1.0, "1 = draw palaeorivers (needs the river layers from build_rivers.py)"),
     "pl_river_width_scale": (1.0, 0.0, 50.0, "River width x this: 1 = true width (w = 7 sqrt(Q) m, for regional views); 3-6 so rivers show on whole-globe views"),
     "pl_river_min_q_m3s": (5.0, 0.0, 10000.0, "Smallest mean discharge drawn as a river (m3/s)"),
-    "pl_river_depth_m": (3.0, 0.1, 50.0, "Depth used for the river water's tone (shallow = paler)"),
+    "pl_river_depth_m": (18.0, 0.1, 100.0, "Depth used for the river water's tone (shallow = paler; ~18 gives the mid-tone of big rivers from orbit)"),
     "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
     "pl_soil_redness": (1.0, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),

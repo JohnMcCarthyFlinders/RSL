@@ -67,11 +67,14 @@ def beyer_today(nc_path, H, W):
         k = int(np.argmin(np.abs(t)))
         lai = f["lai"][k].astype(np.float32)
         biome = f["biome"][k].astype(np.float32)
+        tann = f["BIO1"][k].astype(np.float32)
     if lat[0] < lat[-1]:                       # make row 0 the north
-        lai, biome, lat = lai[::-1], biome[::-1], lat[::-1]
+        lai, biome, tann, lat = lai[::-1], biome[::-1], tann[::-1], lat[::-1]
     # Beyer stops at ~60 S: pad the south as ice / no data
     full = np.full((360, 720), np.nan, np.float32)
     fb = np.full((360, 720), 28.0, np.float32)
+    ft = np.full((360, 720), -20.0, np.float32)
+    ft[int(round((90.0 - lat[0]) / 0.5 - 0.5)):][:tann.shape[0]] = np.nan_to_num(tann, nan=10.0)
     r0 = int(round((90.0 - lat[0]) / 0.5 - 0.5))
     full[r0:r0 + lai.shape[0]] = lai
     fb[r0:r0 + lai.shape[0]] = biome
@@ -80,7 +83,8 @@ def beyer_today(nc_path, H, W):
     lai_f = ndimage.zoom(np.nan_to_num(full), (zy, zx), order=1)
     landf = ndimage.zoom(land.astype(np.float32), (zy, zx), order=1) > 0.5
     bio = ndimage.zoom(np.nan_to_num(fb), (zy, zx), order=0).astype(int)
-    return lai_f[:H, :W], bio[:H, :W], landf[:H, :W]
+    tf = ndimage.zoom(ft, (zy, zx), order=1)
+    return lai_f[:H, :W], bio[:H, :W], landf[:H, :W], tf[:H, :W]
 
 
 def wrap_blur(a, sigma):
@@ -108,38 +112,37 @@ def main(argv=None):
     lin = srgb_to_linear(np.clip(rgb, 0, 1))
     print(f"read {os.path.basename(a.bluemarble)} {W0} x {H0}")
 
-    lai, bio, land = beyer_today(a.beyer_nc, H, W)
+    lai, bio, land, tann = beyer_today(a.beyer_nc, H, W)
     fc0 = fcover(lai)
     canopy = CANOPY_RGB[bio]
     r, g, b = lin[..., 0], lin[..., 1], lin[..., 2]
-    water = (b > r * 1.05) & (b > g)               # sea, lakes
-    snow = (lin.min(-1) > 0.45)                    # snow, ice, salt is kept below this
+    water = ((b > r * 1.05) & (b > g)) | (lin.max(-1) < 0.015)   # sea, lakes, dark wet ground
+    # snow and ice: bright and grey where it is cold; bright salt pans in
+    # warm deserts (Lake Eyre, the chotts) are kept
+    grey = (lin.max(-1) - lin.min(-1)) < 0.25 * lin.max(-1)
+    snow = (lin.min(-1) > 0.3) & grey & (tann < 3.0)
     green = (g > r * 1.02) & (g > b * 1.6)         # farmland, irrigation, forest
-    use = land & ~water & ~snow & ~green & (fc0 < a.max_cover) & (bio != 28)
+    # cold ground today is dark wet moss tundra, not soil: leave it out and
+    # let it fill from the steppes and deserts to the south
+    use = land & ~water & ~snow & ~green & (fc0 < a.max_cover) & (bio != 28) & (tann > -2.0)
     ground = (lin - canopy * fc0[..., None]) / np.maximum(1.0 - fc0, 0.3)[..., None]
     ground = np.clip(ground, 0.01, 0.9)
     print(f"bare-ground samples: {use.mean() * 100:.1f}% of pixels")
 
     # normalised Gaussian fill, finest scale with enough support
     px_deg = W / 360.0
-    out = np.zeros_like(ground)
-    have = np.zeros((H, W), bool)
+    # coarse to fine: each finer scale is blended in by how well it is
+    # supported, so there are no rings where one scale hands over to the next
     w = use.astype(np.float32)
-    for sig_deg in (0.5, 1.5, 4.0, 12.0, 30.0):
+    out = np.broadcast_to((ground * w[..., None]).sum((0, 1)) / max(w.sum(), 1), ground.shape).copy()
+    for sig_deg in (30.0, 12.0, 4.0, 1.5, 0.5):
         s = sig_deg * px_deg
         wb = wrap_blur(w, s)
-        ok = (wb > 0.08) & ~have
-        for i in range(3):
-            num = wrap_blur(ground[..., i] * w, s)
-            out[..., i] = np.where(ok, num / np.maximum(wb, 1e-6), out[..., i])
-        have |= ok
-        print(f"  fill scale {sig_deg:>4} deg: {have.mean() * 100:.0f}% covered")
-    if not have.all():                              # anything left: global mean
-        mean = (ground * w[..., None]).sum((0, 1)) / max(w.sum(), 1)
-        out[~have] = mean
-    # soften the joins between fill scales; keep native detail on bare ground
-    soft = np.stack([wrap_blur(out[..., i], 0.25 * px_deg) for i in range(3)], -1)
-    out = np.where(use[..., None], ground, soft)
+        conf = np.clip(wb / 0.15, 0.0, 1.0)[..., None]
+        est = np.stack([wrap_blur(ground[..., i] * w, s) for i in range(3)], -1) / np.maximum(wb, 1e-6)[..., None]
+        out = out * (1.0 - conf) + est * conf
+        print(f"  fill scale {sig_deg:>4} deg: {(conf[..., 0] > 0.99).mean() * 100:.0f}% fully supported")
+    out = np.where(use[..., None], ground, out)     # native detail on bare ground
 
     # 1 px pad: wrap in longitude, clamp at the poles
     pad = np.concatenate([out[:, -1:], out, out[:, :1]], 1)

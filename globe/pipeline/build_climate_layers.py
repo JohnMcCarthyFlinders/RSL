@@ -207,6 +207,21 @@ def encode(biome, lai, t_ann, p_ann):
     return out
 
 
+def fill_under_ice(e, biome):
+    """Give ice cells the vegetation and colours of the nearest ice-free land,
+    so where the ice is partial or fading (time smoothing, the ice margin) it
+    blends into that landscape, not into grey rock.  The ice channel stays."""
+    ice = biome == 28
+    donor = ~np.isnan(biome) & ~ice
+    if not ice.any() or not donor.any():
+        return e
+    _, (ri, ci) = ndimage.distance_transform_edt(~donor, return_indices=True)
+    e = e.copy()
+    for c in (0, 1, 4, 7, 8, 9, 10, 11, 12, 13):
+        e[c][ice] = e[c][ri[ice], ci[ice]]
+    return e
+
+
 def cell_mean_height(path, H, W):
     """Mean of max(height, 0) over each climate cell, read in row bands."""
     src = np.load(path, mmap_mode="r")
@@ -256,6 +271,7 @@ def main(argv=None):
         g = read_step(f, i)
         biome, lai, tg = shelf_fill(g, land0, P)
         e = encode(biome, lai, g["BIO1"], g["BIO12"])
+        e = fill_under_ice(e, biome)
         e = fill_ocean(e)
         steps_ka.append(-years[i] / 1000.0)
         enc.append(e)

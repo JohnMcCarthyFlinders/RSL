@@ -157,6 +157,39 @@ def read_step(f, i):
     return g
 
 
+def despike_dry(g, P_today, win=7, wet_mm=1200.0, frac=0.4, dry_mm=700.0, passes=3):
+    """Implausible dry spots (one global rule): a cell with under 700 mm and
+    under 40% of the rainfall of its surroundings, where the surroundings
+    (7 x 7 cells, ~350 km) are wet (median > 1200 mm) and the cell itself is
+    wet today (> 1200 mm, so real dry pockets such as coastal Ecuador are
+    kept), and that is not land ice, is taken as a model artefact.  Beyer
+    2020 has such patches at glacial ages in Borneo, Sulawesi and the
+    Moluccas, with near-zero rain and no vegetation amid rainforest.  All its
+    values are taken from the nearest unflagged land cell; repeated so a
+    small patch is filled from its edges.  Returns the cell count."""
+    return sum(_despike_once(g, P_today, win, wet_mm, frac, dry_mm) for _ in range(passes))
+
+
+def _despike_once(g, P_today, win, wet_mm, frac, dry_mm):
+    P = g["BIO12"]
+    land = ~np.isnan(P)
+    pad = win // 2
+    Pw = np.concatenate([P[:, -pad:], P, P[:, :pad]], 1)
+    from numpy.lib.stride_tricks import sliding_window_view
+    Pp = np.pad(Pw, ((pad, pad), (0, 0)), constant_values=np.nan)
+    med = np.nanmedian(sliding_window_view(Pp, (win, win)).reshape(P.shape[0], P.shape[1], -1), -1)
+    with np.errstate(invalid="ignore"):
+        bad = (land & (med > wet_mm) & (P < frac * med) & (P < dry_mm)
+               & (np.nan_to_num(P_today) > wet_mm) & (g["biome"] != 28))
+    n = int(bad.sum())
+    if n:
+        good = land & ~bad
+        _, (ri, ci) = ndimage.distance_transform_edt(~good, return_indices=True)
+        for v in g:
+            g[v][bad] = g[v][ri[bad], ci[bad]]
+    return n
+
+
 def shelf_fill(g, land0, P, k=7, geo=6.0):
     """Fill biome-0 cells that have a climate (approved rule)."""
     X = np.stack([g[v] for v in FILL_VARS], -1)
@@ -264,11 +297,15 @@ def main(argv=None):
     LON, LAT = np.meshgrid(np.radians(lon), np.radians(lat))
     P = np.stack([np.cos(LAT) * np.cos(LON), np.cos(LAT) * np.sin(LON), np.sin(LAT)], -1)
     land0 = ~np.isnan(f["biome"][int(np.where(years == 0)[0][0])])
+    P_today = f["BIO12"][int(np.where(years == 0)[0][0])].astype(np.float32)
 
     use = [i for i, y in enumerate(years) if -y <= (a.max_ka + 4) * 1000]
     steps_ka, enc = [], []
     for i in use:
         g = read_step(f, i)
+        nd = despike_dry(g, P_today)
+        if nd:
+            print(f"  {-years[i] / 1000:5.0f} ka: {nd} implausible dry cell(s) replaced", flush=True)
         biome, lai, tg = shelf_fill(g, land0, P)
         e = encode(biome, lai, g["BIO1"], g["BIO12"])
         e = fill_under_ice(e, biome)

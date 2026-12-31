@@ -1001,7 +1001,17 @@ def build_land_cover_group():
     # mean height (deep valleys between mountain glaciers) is left bare.
     ice_keep = b.mx(b.maprange(above, -800.0, -300.0, 0.0, 1.0, smooth=True),
                     b.maprange(t_loc, 0.0, -5.0, 0.0, 1.0, smooth=True))
-    ice = b.mul(gi.outputs["Ice"], ice_keep)
+    # Beyer's ice is a 55 km cell field blended through time, so its margin
+    # is a broad blurry ramp with cell-shaped steps.  Turn it into a margin:
+    # threshold the fraction at 0.5, shifted by local relief (ice holds on
+    # higher ground and retreats first from hollows and valleys) and by
+    # broad noise (lobes), over a narrow band.  Where Beyer is fully ice or
+    # fully free, nothing changes.
+    ice_f = b.add(b.add(gi.outputs["Ice"], b.mul(b.clamp(b.div(relief, 400.0), -1.0, 1.0), 0.15)),
+                  b.add(b.mul(b.sub(noise.outputs["Fac"], 0.5), 0.45),
+                        b.mul(b.sub(fine.outputs["Fac"], 0.5), 0.25)))
+    ice_f = b.maprange(ice_f, 0.42, 0.58, 0.0, 1.0, smooth=True)
+    ice = b.mul(ice_f, ice_keep)
     # gentle broad tone on ice and snow (wind-packed and blue-ice areas,
     # ~100 km), so a sheet does not read as flat paint; bed relief under
     # the ice is not used
@@ -1207,7 +1217,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         b.feed(bsdf.inputs["Normal"], nn.outputs["Vector"])
         # a calm shallow lake does glint, but at the globe's sun angle that
         # blows out to white specks: damp the specular on modelled water
-        b.feed(bsdf.inputs["Specular IOR Level"], b.add(0.04, b.mul(cover, 0.06)))
+        b.feed(bsdf.inputs["Specular IOR Level"], b.add(0.04, b.mul(cover, 0.02)))
     out = b.node("ShaderNodeOutputMaterial")
     b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
@@ -1256,10 +1266,10 @@ SCENE_PROPS = {
     "pl_modelled_water_style": (0.0, 0.0, 1.0, "Modelled water (possible lakes, later rivers): 0 = realistic as from space, 1 = flat map tint"),
     "pl_modelled_water_opacity": (1.0, 0.0, 1.0, "Realistic style: how fully the water hides the ground"),
     "pl_modelled_water_edge_m": (2.0, 0.0, 50.0, "Realistic style: soft shoreline, faded in over this many metres below the rim"),
-    "pl_modelled_water_roughness": (0.45, 0.0, 1.0, "Realistic style: surface roughness of the water"),
-    "pl_modelled_water_red": (0.075, 0.0, 1.0, "Realistic modelled water colour (linear), red: turbid olive"),
-    "pl_modelled_water_green": (0.100, 0.0, 1.0, "Realistic modelled water colour (linear), green"),
-    "pl_modelled_water_blue": (0.070, 0.0, 1.0, "Realistic modelled water colour (linear), blue"),
+    "pl_modelled_water_roughness": (0.6, 0.0, 1.0, "Realistic style: surface roughness of the water"),
+    "pl_modelled_water_red": (0.038, 0.0, 1.0, "Realistic modelled water colour (linear), red: turbid olive"),
+    "pl_modelled_water_green": (0.050, 0.0, 1.0, "Realistic modelled water colour (linear), green"),
+    "pl_modelled_water_blue": (0.035, 0.0, 1.0, "Realistic modelled water colour (linear), blue"),
     "pl_modelled_water_map_red": (0.10, 0.0, 1.0, "Map style tint, red"),
     "pl_modelled_water_map_green": (0.18, 0.0, 1.0, "Map style tint, green"),
     "pl_modelled_water_map_blue": (0.24, 0.0, 1.0, "Map style tint, blue"),
@@ -1379,7 +1389,7 @@ def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens
     scene.world = world
     world.use_nodes = True
     # Space looks black to the camera, but the ground also gets soft blue
-    # skylight (about 8% of the sun), so shadowed slopes are dark, not
+    # skylight (about 14% of the sun), so shadowed slopes are dark, not
     # solid black specks.
     nt = world.node_tree
     nt.nodes.clear()
@@ -1387,7 +1397,7 @@ def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens
     space.inputs["Color"].default_value = (0.002, 0.003, 0.006, 1)
     sky = nt.nodes.new("ShaderNodeBackground")
     sky.inputs["Color"].default_value = (0.45, 0.6, 0.85, 1)
-    sky.inputs["Strength"].default_value = 0.25
+    sky.inputs["Strength"].default_value = 0.45
     lp = nt.nodes.new("ShaderNodeLightPath")
     mix = nt.nodes.new("ShaderNodeMixShader")
     nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])

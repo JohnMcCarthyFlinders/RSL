@@ -287,3 +287,13 @@ show; regional views: 1, true width, and about 5 m³/s), `pl_river_depth_m`
 Limitations: today's seafloor only (buried valleys don't show), positions on
 flat shelves are indicative, ice sheets don't yet reroute rivers (rivers are
 hidden under ice), runoff is a simple proxy.
+
+**Riparian corridors.** In dry country, rivers seen from orbit are mostly
+dark lines of trees along the banks, not water. Along every drawn river the
+land is darkened towards a riparian woodland colour out to
+`pl_riparian_width_x` river widths on each side (darken blend, so forest that
+is already darker is unchanged; not under lakes or ice). Settings:
+`pl_riparian_strength` (0.8, 0 = off), `pl_riparian_width_x` (2),
+`pl_riparian_red/green/blue`. `river_valley_fields()` gives other layers the
+distance to the nearest river and its size, so the shelf texture can follow
+the valleys.

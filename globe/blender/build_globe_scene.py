@@ -783,17 +783,19 @@ def build_land_cover_group():
     # hollows and valleys collect water (greener, alluvial), ridges are drier
     # and rockier.  Data-driven, so the pattern follows real landforms.
     relief = gi.outputs["Relief m"]
-    hollow = b.maprange(relief, 0.0, -120.0, 0.0, 1.0, smooth=True)
-    ridge = b.maprange(relief, 0.0, 250.0, 0.0, 1.0, smooth=True)
+    lf = b.attr("pl_landform_strength")
+    hollow = b.mul(b.maprange(relief, 0.0, -120.0, 0.0, 1.0, smooth=True), lf)
+    ridge = b.mul(b.maprange(relief, 0.0, 250.0, 0.0, 1.0, smooth=True), lf)
     wet = b.clamp(b.add(b.add(gi.outputs["Wet"], b.mul(mottle, b.mul(amt, 0.6))),
                         b.sub(b.mul(hollow, 0.25), b.mul(ridge, 0.15))), 0.0, 1.0)
-    cover = b.clamp(b.add(b.add(gi.outputs["Cover"], b.mul(mottle, amt)),
+    cover = b.clamp(b.add(b.add(b.mul(gi.outputs["Cover"], b.attr("pl_land_greenness")), b.mul(mottle, amt)),
                           b.sub(b.mul(hollow, 0.15), b.mul(ridge, 0.2))), 0.0, 1.0)
     cold = gi.outputs["Cold"]
     # arid soils range from red iron-rich sand to pale calcrete and clay pans
     # pale pans and alluvium in hollows, red sand and stony plains elsewhere
     huef = b.clamp(b.mul(hollow, 0.8), 0.0, 1.0)
-    arid = b.mixc(huef, (0.30, 0.105, 0.035), (0.40, 0.27, 0.14))
+    arid_base = b.mixc(b.attr("pl_soil_redness"), (0.40, 0.27, 0.14), (0.30, 0.105, 0.035))
+    arid = b.mixc(huef, arid_base, (0.40, 0.27, 0.14))
     soil = b.mixc(wet, arid, (0.10, 0.065, 0.04))
     soil = b.mixc(b.mul(cold, 0.6), soil, (0.22, 0.20, 0.17))
     grass = b.mixc(wet, (0.17, 0.14, 0.06), (0.07, 0.15, 0.025))
@@ -953,6 +955,9 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
 
 SCENE_PROPS = {
     "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
+    "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
+    "pl_soil_redness": (0.85, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),
+    "pl_landform_strength": (1.0, 0.0, 3.0, "How strongly GEBCO landforms show: greener hollows, rockier ridges"),
     "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
     # name: (default, min, max, description)
     "pl_time_ka": (0.0, 0.0, 1000.0, "Time before present (ka)"),

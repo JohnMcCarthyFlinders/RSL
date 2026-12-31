@@ -173,6 +173,19 @@ D:\globe\src\lakes_1min.npy`, tile it with `--layer lakes`, and switch it
 with `pl_show_lakes`. Palaeorivers will use the same `PL Modelled Water`
 node group and `pl_modelled_water_*` colour.
 
+**Climate-driven land (stage 2).** `build_climate_layers.py` turns the
+Beyer, Krapp & Manica (2020) reconstruction into smooth look values (cover,
+woodiness, cold, ice, wetness) with the approved shelf gap-fill, at 1 kyr
+steps smoothed over ~1.5 kyr:
+```
+python globe\pipeline\build_climate_layers.py C:\globe\src\climate\LateQuaternary_Environment.nc C:\globe\tiles
+```
+The scene builder picks up `climate.json` automatically. Land colours are
+set from satellite views of today's biomes; GEBCO landforms (relief against
+the L2 regional mean, and slope) add the fine detail. Settings:
+`pl_use_climate`, `pl_land_greenness`, `pl_soil_redness`,
+`pl_landform_strength`, `pl_land_mottle` (off).
+
 **On-screen age.** Every .blend built by the script has a small white label
 in the bottom-left corner of the camera view: age in ka and sea level. It is
 geometry parented to the camera and driven by simple drivers (no Python), so

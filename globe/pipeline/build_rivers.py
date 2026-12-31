@@ -659,11 +659,17 @@ def build(a):
     json.dump(meta, open(os.path.join(a.tiles, "rivers.json"), "w"), indent=2)
     log(f"wrote river_sd/ud/lq tiles ({', '.join(a.cube)}), river_ratio.exr, rivers.json in {a.tiles}")
     for la_, lo_ in a.probe or []:
+        # rivers are one cell wide, so report the largest river within ~15 km
         r, c = int((90 - la_) * cpd), int((lo_ + 180) * cpd) % W
-        i = r * W + c
+        rad = max(int(15.0 / (111.195 / cpd)), 1)
+        rows = np.arange(max(r - rad, 0), min(r + rad + 1, H))
+        cols = np.arange(c - rad, c + rad + 1) % W
+        ids = (rows[:, None] * W + cols[None, :]).ravel()
+        i = ids[np.argmax(acc[ids])]
         k = pos[i]
-        print(f"  probe {la_}, {lo_}: catchment {acc[i]:,.0f} km2"
-              + (f", discharge now {Qs[0][k]:,.0f} m3/s, max {qref[k]:,.0f}" if k >= 0 else " (not a river cell)"))
+        print(f"  probe {la_}, {lo_}: largest river within 15 km is at "
+              f"{90 - (i // W + 0.5) / cpd:.2f}, {-180 + (i % W + 0.5) / cpd:.2f}, catchment {acc[i]:,.0f} km2"
+              + (f", discharge now {Qs[0][k]:,.0f} m3/s, max {qref[k]:,.0f}" if k >= 0 else ""))
     return meta
 
 

@@ -42,7 +42,8 @@ def main():
     out = os.path.join(tempfile.mkdtemp(), "aov.exr")
     bgs.main(["--tiles", a.tiles, "--level", a.level, "--fresh", "--ve", "0", "--samples", "1",
               "--res", str(a.res), str(a.res), "--look", str(a.look[0]), str(a.look[1]),
-              "--alt-km", str(a.alt_km), "--subdiv", "16"])
+              "--alt-km", str(a.alt_km), "--subdiv", "16",
+              "--no-atmosphere", "--no-clouds", "--no-lens-effects"])
     sc = bpy.context.scene
     sc["pl_seam_band_texels"] = a.band
     sc["pl_sea_level_m"] = -20000.0          # everything is "land": no clamping to sea level

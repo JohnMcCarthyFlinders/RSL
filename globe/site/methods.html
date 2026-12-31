@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How the palaeo-landscape globe is made</title>
+  <meta name="description" content="Methods, sources and limitations of the palaeo-landscape globe: coastlines and exposed shelves over the last 100,000 years.">
+  <!-- Draft "Methods and limitations" section for the future globe viewer.
+       Not linked from the live site in docs/. Keep in step with the report:
+       https://claude.ai/artifact/5jk4MbSWauKpBfdcWWot1A -->
+  <style>
+    :root {
+      --navy: #232D4B; --navy-dd: #0a0f24; --gold: #FFD300; --ink: #f3f5fb; --muted: #bcc5e0;
+      --line: #34406a; --built: #6fd08c; --prog: #ffb347; --plan: #8fb3ff;
+      --head: 'Chakra Petch', 'Trebuchet MS', sans-serif;
+      --body: 'Atkinson Hyperlegible', 'Segoe UI', Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--navy-dd); font: 16px/1.55 var(--body); }
+    main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+    h1 { font: 700 30px/1.2 var(--head); color: var(--gold); margin: 0 0 6px; }
+    h2 { font: 700 21px/1.3 var(--head); color: var(--gold); margin: 36px 0 10px;
+         border-bottom: 2px solid var(--line); padding-bottom: 4px; }
+    .asof { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
+    a { color: #9fd8ff; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0 18px; font-size: 15px; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    th { font-family: var(--head); color: var(--muted); font-weight: 700; }
+    td:first-child { font-weight: 700; width: 24%; }
+    .tag { display: inline-block; font: 700 12px/1 var(--head); letter-spacing: .05em; text-transform: uppercase;
+           padding: 4px 7px; border-radius: 4px; color: #0a0f24; white-space: nowrap; }
+    .built { background: var(--built); } .prog { background: var(--prog); } .plan { background: var(--plan); }
+    ul { padding-left: 22px; } li { margin: 0 0 10px; }
+    .refs li { font-size: 15px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>How the palaeo-landscape globe is made</h1>
+  <p class="asof">Methods, sources and limitations · as of 30 December 2026</p>
+
+  <section id="what">
+    <h2>What the globe shows</h2>
+    <p>The globe is a 3-D model of the whole Earth that shows how coastlines and exposed continental
+      shelves changed over the last 100,000 years, in steps of 1,000 years. Land and seafloor are real
+      relief from the GEBCO 2026 elevation grid, and the sea is a see-through surface set to the sea
+      level of each age.</p>
+    <p>It is a science communication tool, so it applies a few simple rules the same way everywhere,
+      rather than local corrections. Every render shows the age in thousands of years (ka) in one
+      corner. This page separates what is built now from what is planned, and lists the main limits.</p>
+  </section>
+
+  <section id="how">
+    <h2>How it is made</h2>
+    <p>The globe is built from one elevation grid and one sea level curve, with simple rules for where
+      water stands. Everything is rendered in Blender 5.2 LTS from scripts, so any frame can be rebuilt
+      the same way.</p>
+    <table>
+      <thead><tr><th>Part</th><th>How it is done</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Elevation</td><td>GEBCO 2026 sub-ice grid at 15 arc-seconds (about 460 m at the equator),
+          for land and seafloor alike. Relief is exaggerated 20 times in height for display; shading uses
+          true heights.</td><td><span class="tag built">Built</span></td></tr>
+        <tr><td>Seamless sphere</td><td>The grid is mapped onto a cube with overlapping tile edges and a
+          cross-fade at cube edges, so there are no joins or poles. On the real grid the largest jump
+          across a join is 0.23 m.</td><td><span class="tag built">Built</span></td></tr>
+        <tr><td>Sea level</td><td>One curve, used for the whole globe (next table). The lowest point is
+          −121 m at 19 ka.</td><td><span class="tag built">Built</span></td></tr>
+        <tr><td>Sea or lake</td><td>Sea is drawn only where the ocean can reach across today's seafloor.
+          A hollow that is cut off at that age's sea level is not drawn as sea.</td>
+          <td><span class="tag prog">In progress</span></td></tr>
+        <tr><td>Possible lakes</td><td>Cut-off hollows on the exposed shelf, larger than 500 km², are drawn
+          below their overflow level in a muted inland-water look, with no claimed water level. Future
+          palaeorivers will share that look.</td><td><span class="tag prog">In progress</span></td></tr>
+        <tr><td>Sea colour</td><td>Light is absorbed by true water depth, so shallow shelves look pale and
+          deep water dark.</td><td><span class="tag built">Built</span></td></tr>
+        <tr><td>Land movement under ice and water loads (GIA)</td><td>ICE-6G_C for 0–26 ka, PaleoMIST 1.0
+          for 26–80 ka, and a flagged stand-in for 80–100 ka.</td><td><span class="tag plan">Planned</span></td></tr>
+        <tr><td>Land cover from past climate</td><td>Modelled vegetation (biomes) from Beyer et al. 2020 is
+          recommended but not yet chosen.</td><td><span class="tag plan">Planned</span></td></tr>
+        <tr><td>Past ice sheets, rivers and palaeochannels, clouds, regional ocean colour</td><td>Scoped, not
+          started.</td><td><span class="tag plan">Planned</span></td></tr>
+        <tr><td>Online viewer</td><td>A lighter, multi-resolution version of the globe for the web.</td>
+          <td><span class="tag plan">Planned</span></td></tr>
+      </tbody>
+    </table>
+    <p>The sea level curve joins three published records:</p>
+    <table>
+      <thead><tr><th>Ages</th><th>Source</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>0–8 ka</td><td>Lewis et al. 2013, northern Australia</td><td>Mid-Holocene highstand of +1 m at 6.5–5 ka; provisional</td></tr>
+        <tr><td>11–27 ka</td><td>Ishiwa et al. 2019, Bonaparte Gulf core GC06</td><td>Digitised from the paper's figure</td></tr>
+        <tr><td>35–100 ka</td><td>Spratt &amp; Lisiecki 2016, global stack</td><td>Global ice-volume sea level</td></tr>
+      </tbody>
+    </table>
+    <p>The gaps at 8–11 ka and 27–35 ka are smooth blends between the neighbouring records.</p>
+  </section>
+
+  <section id="limits">
+    <h2>Limitations</h2>
+    <p>The globe shows a plausible picture under stated rules, not a reconstruction of any one place.
+      These are the main limits, roughly in order of how much they change the picture.</p>
+    <ul>
+      <li><strong>One sea level curve for the whole Earth.</strong> The curve was built for northern
+        Australia and is anchored at the Bonaparte Gulf. Local sea level elsewhere differed by metres to
+        tens of metres, most of all near the former ice sheets of North America and northern Europe. No
+        land-movement (GIA) correction is applied yet.</li>
+      <li><strong>Today's seafloor.</strong> Shorelines are drawn on present-day GEBCO depths. Sediment laid
+        down since, such as river deltas and infilled channels, and seafloor eroded since are not corrected
+        anywhere. This is a deliberate single rule for the whole globe.</li>
+      <li><strong>Possible lakes show where water could have stood, not how full it was.</strong> The
+        Bonaparte Gulf is the example. In GEBCO it is a closed basin of about 28,400 km² with a floor near
+        −323 m and an overflow sill at −97 m (9.72°S, 128.58°E), confirmed in GMRT bathymetry. On our
+        curve the sea falls below that sill from about 32 to 16 ka (and briefly at 36–35 ka), so the gulf
+        is drawn as a possible lake, not as sea. Lakes on present-day land are not modelled yet.</li>
+      <li><strong>Past climate and Australia's arid and wet phases (land cover not built yet).</strong>
+        Climate models match field evidence on glacial cooling in Australia, but poorly on rainfall and
+        moisture, and they disagree with each other in the north (Du, Brown and Sniderman 2024). A check of
+        the recommended model, Beyer et al. 2020, against Australian evidence found that it does show the
+        arid Last Glacial Maximum: 92% of Australia is desert or shrubland at 21–18 ka, against 80% today.
+        It misses the known wet phases, though. The megalakes at Mungo and Lake Eyre about 51–48 ka, the
+        Mungo megalake about 24 ka and the southern humid pulse at 17–15 ka all come out dry. It is also
+        likely wrong for the MIS 4 glacial at 66–64 ka: the model is wetter than today there (Lake Eyre Basin
+        rainfall +26%), while the evidence describes a cold, dusty full glacial (De Deckker et al. 2019),
+        though inland moisture records for that time are sparse. Inland vegetation barely changes at any age:
+        76–92% of Australia is desert or shrubland at every step. The model also leaves most exposed shelf without vegetation: at 21 ka,
+        58% of the exposed Sahul and Sunda shelf has climate values but no vegetation class. These gaps will be
+        filled by one global rule: each gets the vegetation of the land with the most similar modelled climate
+        at the same date. Copying the nearest land cell instead would leave a visible fringe, because vegetation
+        follows latitude and rainfall patterns, such as wetter west-facing coasts, rather than distance. The
+        filled shelf vegetation is an estimate, not model output. The model shows potential
+        natural vegetation only, so any land cover built from it will be labelled as modelled.</li>
+      <li><strong>Ice sheets are not drawn yet.</strong> The sub-ice grid shows rock under today's ice
+        sheets, and a placeholder snowline colours high and polar ground white.</li>
+      <li><strong>Resolution and data quality.</strong> About 460 m per pixel, so smaller channels and reefs
+        are missing. Only 28.7% of the ocean floor is mapped to modern standards; the rest of GEBCO is
+        interpolated or estimated from satellite gravity.</li>
+      <li><strong>Time steps.</strong> Frames are 1,000 years apart, so fast changes such as meltwater
+        pulses appear smoothed.</li>
+    </ul>
+  </section>
+
+  <section id="sources" class="refs">
+    <h2>Sources</h2>
+    <p>In use now:</p>
+    <ul>
+      <li>GEBCO Compilation Group (2026). <a href="https://www.gebco.net/data-products/gridded-bathymetry-data">GEBCO 2026 Grid</a>,
+        15 arc-second global elevation, sub-ice version (<a href="https://www.gebco.net/news/release-gebco2026-grid">release note</a>).</li>
+      <li>Spratt, R.M. &amp; Lisiecki, L.E. (2016). A Late Pleistocene sea level stack. Climate of the Past 12, 1079–1092.
+        <a href="https://doi.org/10.5194/cp-12-1079-2016">doi:10.5194/cp-12-1079-2016</a></li>
+      <li>Ishiwa, T. et al. (2019). Bonaparte Gulf relative sea level. Scientific Reports 9, 6449.
+        <a href="https://doi.org/10.1038/s41598-019-42573-4">doi:10.1038/s41598-019-42573-4</a></li>
+      <li>Lewis, S.E. et al. (2013). Post-glacial sea-level changes around the Australian margin: a review.
+        Quaternary Science Reviews 74, 115–138. <a href="https://doi.org/10.1016/j.quascirev.2012.09.006">doi:10.1016/j.quascirev.2012.09.006</a></li>
+      <li><a href="https://www.gmrt.org">GMRT</a> Global Multi-Resolution Topography, used to cross-check the Bonaparte sill.</li>
+      <li>Du, Y., Brown, J.R. &amp; Sniderman, J.M.K. (2024). Last Glacial Maximum climate and atmospheric circulation over
+        the Australian region from climate models. Climate of the Past 20, 393–413.
+        <a href="https://doi.org/10.5194/cp-20-393-2024">doi:10.5194/cp-20-393-2024</a></li>
+      <li>De Deckker, P. et al. (2019). <a href="https://research.vu.nl/en/publications/marine-isotope-stage-4-in-australasia-a-full-glacial-culminating-/">Marine Isotope Stage 4 in Australasia:
+        a full glacial culminating 65,000 years ago</a>. Quaternary Science Reviews 204, 187–207.</li>
+    </ul>
+    <p>Planned:</p>
+    <ul>
+      <li>Beyer, R.M., Krapp, M. &amp; Manica, A. (2020). High-resolution terrestrial climate, bioclimate and vegetation for
+        the last 120,000 years. Scientific Data 7, 236. <a href="https://doi.org/10.1038/s41597-020-0552-1">doi:10.1038/s41597-020-0552-1</a></li>
+      <li>Peltier, W.R., Argus, D.F. &amp; Drummond, R. (2015). ICE-6G_C. Journal of Geophysical Research: Solid Earth 120,
+        450–487. <a href="https://doi.org/10.1002/2014JB011176">doi:10.1002/2014JB011176</a></li>
+      <li>Gowan, E.J. et al. (2021). PaleoMIST 1.0. Nature Communications 12, 1199.
+        <a href="https://doi.org/10.1038/s41467-021-21469-w">doi:10.1038/s41467-021-21469-w</a></li>
+    </ul>
+    <p>Method and code: scripts in the project repository under <code>globe/</code>, rendered in Blender 5.2 LTS.</p>
+  </section>
+</main>
+</body>
+</html>

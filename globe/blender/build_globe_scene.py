@@ -701,9 +701,21 @@ def load_ground_colour(tiles_dir):
     return json.load(open(mp)), img
 
 
-def build_ground_group(meta, img):
-    """PL Ground Colour: equirectangular lookup of the bare-ground colour."""
-    g, gi, go = new_group("PL Ground Colour", [("Direction", "NodeSocketVector", (1, 0, 0))],
+def load_land_detail(tiles_dir):
+    """Fine brightness detail from build_land_detail.py, or None."""
+    mp = os.path.join(tiles_dir, "land_detail.json")
+    path = os.path.join(tiles_dir, "land_detail.exr")
+    if not (os.path.exists(mp) and os.path.exists(path)):
+        return None
+    img = bpy.data.images.load(path, check_existing=True)
+    img.name = "PL_land_detail"
+    img.colorspace_settings.name = "Non-Color"
+    return json.load(open(mp)), img
+
+
+def build_ground_group(meta, img, name="PL Ground Colour"):
+    """Equirectangular lookup (bare-ground colour, or land detail in R)."""
+    g, gi, go = new_group(name, [("Direction", "NodeSocketVector", (1, 0, 0))],
                           [("Color", "NodeSocketColor", None)])
     b = NB(g)
     W, H, pad = meta["width"], meta["height"], meta["pad"]
@@ -920,7 +932,12 @@ def build_land_cover_group():
     # Beyer's land-ice cells are 55 km wide: keep their ice only where the
     # point itself is cold enough (ice sheets yes, warm valleys between
     # Himalayan glaciers no), so ice follows the terrain too
-    ice = b.mul(gi.outputs["Ice"], b.maprange(t_loc, 0.0, -5.0, 0.0, 1.0, smooth=True))
+    # Ice sheets (Beyer / ICE-6G extent) stay ice even where the margin is
+    # near 0 C (Ireland, Wales at the LGM); only ground well below its cell's
+    # mean height (deep valleys between mountain glaciers) is left bare.
+    ice_keep = b.mx(b.maprange(above, -800.0, -300.0, 0.0, 1.0, smooth=True),
+                    b.maprange(t_loc, 0.0, -5.0, 0.0, 1.0, smooth=True))
+    ice = b.mul(gi.outputs["Ice"], ice_keep)
     land = b.mixc(b.mx(snow, ice), land, (0.85, 0.87, 0.9))
     b.t.links.new(land, go.inputs["Color"])
     return g
@@ -1031,8 +1048,26 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         # colour in where it is land, scaled by pl_use_climate
         k = b.mul(pal.outputs["Land"], b.attr("pl_use_climate"))
         coast_snow = col.outputs["Color"]
-        base = b.mixc(k, coast_snow, lc.outputs["Color"])
+        land_col = lc.outputs["Color"]
+        if "PL Land Detail" in bpy.data.node_groups:
+            # fine brightness texture: today's land its own, the exposed
+            # shelf borrowed from climate-analogue land (build_land_detail.py)
+            ld = b.node("ShaderNodeGroup", label="Land detail")
+            ld.node_tree = bpy.data.node_groups["PL Land Detail"]
+            b.feed(ld.inputs["Direction"], P)
+            sep = b.node("ShaderNodeSeparateColor")
+            b.feed(sep.inputs[0], ld.outputs["Color"])
+            f = b.math("EXPONENT", b.mul(sep.outputs[0], b.attr("pl_land_detail")))
+            mul = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+            b.feed(mul.inputs["Factor"], 1.0)
+            b.feed(mul.inputs[6], land_col)
+            b.feed(mul.inputs[7], b.comb(f, f, f))
+            land_col = mul.outputs[2]
+        base = b.mixc(k, coast_snow, land_col)
     lake, lake_depth = possible_lake_factor(b, P, band, elev.outputs["Value"], pal.outputs["Land"])
+    if lake is not None and "PL Climate" in bpy.data.node_groups:
+        # no modelled lakes under an ice sheet (e.g. the Baltic at the LGM)
+        lake = b.mul(lake, b.maprange(clim.outputs["Ice"], 0.2, 0.6, 1.0, 0.0, smooth=True))
     cover = None
     if lake is not None:
         base, cover = modelled_water(b, base, lake, lake_depth)
@@ -1099,6 +1134,7 @@ SCENE_PROPS = {
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
     "pl_soil_redness": (1.0, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),
     "pl_landform_strength": (1.0, 0.0, 3.0, "How strongly GEBCO landforms show: greener hollows, rockier ridges"),
+    "pl_land_detail": (1.0, 0.0, 2.0, "Fine land texture (Blue Marble detail; borrowed on the exposed shelf); 0 = off"),
     "pl_use_ground_colour": (1.0, 0.0, 1.0, "Bare-ground colour from Blue Marble (1) or one colour per vegetation type (0)"),
     "pl_climate_warp_deg": (0.6, 0.0, 3.0, "Irregular edges between vegetation zones (degrees of warp; 0 = raw 0.5 degree cells)"),
     "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
@@ -1498,6 +1534,12 @@ def main(argv):
         if ground and "D" in clim[1]:
             build_ground_group(*ground)
             print("using ground colour", ground[0]["source"])
+        if "PL Land Detail" in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups["PL Land Detail"])
+        detail = load_land_detail(tiles)
+        if detail:
+            build_ground_group(*detail, name="PL Land Detail")
+            print("using land detail", detail[0]["source"])
     lakes_stem = next((f"lakes_{lv}" for lv in (a.level, "L1", "L2")
                        if os.path.exists(os.path.join(tiles, f"lakes_{lv}.json"))), None)
     if "PL Possible Lakes" in bpy.data.node_groups:

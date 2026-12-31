@@ -364,7 +364,7 @@ def build_surface_shading_group():
     snow_h = b.mul(gi.outputs["Snowline at equator m"],
                    b.sub(1.0, b.math("POWER", alat, 1.6)))
     snow = b.maprange(b.sub(h, snow_h), -150.0, 150.0, 0.0, 1.0, smooth=True)
-    land = b.mixc(snow, land, (0.85, 0.87, 0.9))
+    land = b.mixc(snow, land, ICE_RGB)
     is_land = gi.outputs["Land"]
     col = b.mixc(is_land, water, land)
     rough = b.add(0.3, b.mul(b.mx(is_land, b.sub(1.0, gi.outputs["Flat sea"])), 0.6))
@@ -966,6 +966,12 @@ def build_climate_group(meta, imgs):
     return g
 
 
+# Ice sheets and snowfields as seen from orbit (Greenland and Antarctica in
+# Blue Marble read about sRGB 205-220, slightly blue): kept below white so
+# the surface shading still shows under the overhead sun plus skylight.
+ICE_RGB = (0.60, 0.64, 0.70)
+
+
 def build_land_cover_group():
     """
     PL Land Cover: land colour as seen from orbit, from the continuous
@@ -1107,7 +1113,12 @@ def build_land_cover_group():
     ice_keep = b.mx(b.maprange(above, -800.0, -300.0, 0.0, 1.0, smooth=True),
                     b.maprange(t_loc, 0.0, -5.0, 0.0, 1.0, smooth=True))
     ice = b.mul(gi.outputs["Ice"], ice_keep)
-    land = b.mixc(b.mx(snow, ice), land, (0.85, 0.87, 0.9))
+    # gentle broad tone on ice and snow (wind-packed and blue-ice areas,
+    # ~100 km), so a sheet does not read as flat paint; bed relief under
+    # the ice is not used
+    it = b.add(0.92, b.mul(noise.outputs["Fac"], 0.16))
+    ice_col = b.comb(b.mul(it, ICE_RGB[0]), b.mul(it, ICE_RGB[1]), b.mul(b.sqrt(it) if hasattr(b, "sqrt") else it, ICE_RGB[2]))
+    land = b.mixc(b.mx(snow, ice), land, ice_col)
     b.t.links.new(land, go.inputs["Color"])
     return g
 

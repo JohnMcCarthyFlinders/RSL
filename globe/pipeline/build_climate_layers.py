@@ -93,6 +93,17 @@ BIOME_RGB = np.array([
     (0.160, 0.140, 0.120),  # 28 land ice: ground under it (rock); the shader adds the ice where cold enough
 ], np.float32)
 
+# Closed forests: colour of each class in Blue Marble Next Generation
+# (August 2004) where Beyer maps it at 0 ka (global, not regional): the
+# median, or for temperate classes much replaced by farmland today (4, 5,
+# 6, 9) the darkest quarter, i.e. the remaining natural forest.
+for _b, _c in {1: (0.0103, 0.0222, 0.0033), 2: (0.0116, 0.0252, 0.0040),
+               4: (0.0116, 0.0262, 0.0040), 5: (0.0097, 0.0160, 0.0033),
+               6: (0.0110, 0.0212, 0.0037), 7: (0.0168, 0.0307, 0.0052),
+               8: (0.0130, 0.0242, 0.0040), 9: (0.0091, 0.0194, 0.0030),
+               10: (0.0137, 0.0203, 0.0040), 11: (0.0222, 0.0284, 0.0056)}.items():
+    BIOME_RGB[_b] = _c
+
 # Leaf area (x100) at which each BIOME_RGB colour was measured: the
 # Australian median where the biome occurs there, else the global median.
 LAI_REF = np.array([0, 451, 409, 414, 279, 214, 226, 251, 251, 286, 226, 226, 403, 101,
@@ -103,20 +114,28 @@ LAI_REF = np.array([0, 451, 409, 414, 279, 214, 226, 251, 251, 286, 226, 226, 40
 # colour slides between its bare ground and this canopy by fractional cover
 # from leaf area, so e.g. leafy monsoon shrubland in India (LAI ~3) comes out
 # greener than sparse Australian shrubland (LAI ~1) under the same label.
+# Forests use their own calibrated colour as the canopy (dark tropical,
+# temperate and boreal greens stay distinct); open woodland and shrubland
+# an olive canopy; grassland and tundra a straw-green sward.
 CANOPY_RGB = np.array([(0.035, 0.050, 0.015)] * 29, np.float32)
-CANOPY_RGB[[4, 5, 6, 7]] = (0.030, 0.048, 0.016)        # temperate forests
-CANOPY_RGB[[8, 9, 10, 11, 18]] = (0.018, 0.030, 0.014)   # boreal
+CANOPY_RGB[1:12] = BIOME_RGB[1:12] * 0.97
+CANOPY_RGB[18] = (0.018, 0.030, 0.014)                   # boreal parkland
 CANOPY_RGB[[19, 20, 22, 23, 24, 25, 26]] = (0.060, 0.070, 0.030)  # grass, tundra
 
 
-def fcover(lai100):
-    return 1.0 - np.exp(-0.5 * lai100 / 100.0)
+def fcover(lai100, bi=None):
+    """Share of the ground hidden by vegetation, seen from above.  Trees
+    (with their understorey) hide more ground per unit leaf area than grass
+    and shrubs: grass/shrub ~50% at leaf area 1 and ~90% at 3; forest ~70%
+    at 1 and ~92% at 2 (closed forest hides the soil)."""
+    k = 0.7 if bi is None else 0.7 + 0.5 * TREE[bi]
+    return 1.0 - np.exp(-k * lai100 / 100.0)
 
 
 def biome_ground():
     """Bare-ground colour per biome, solved so that ground + canopy at the
     reference cover reproduces the calibrated BIOME_RGB."""
-    fr = fcover(LAI_REF)[:, None]
+    fr = fcover(LAI_REF, np.arange(29))[:, None]
     g = (BIOME_RGB - fr * CANOPY_RGB) / np.maximum(1.0 - fr, 0.1)
     return np.clip(g, 0.02, 0.6).astype(np.float32)
 
@@ -169,8 +188,8 @@ def encode(biome, lai, t_ann, p_ann):
     wet = smoothstep(np.log(150.0), np.log(1800.0), np.log(np.maximum(np.nan_to_num(p_ann), 1.0)))
     tn = np.nan_to_num(t_ann) / 40.0
     pn = np.nan_to_num(p_ann) / 4000.0
-    fc = fcover(np.nan_to_num(lai))[..., None]
-    fr = fcover(LAI_REF[bi])[..., None]
+    fc = fcover(np.nan_to_num(lai), bi)[..., None]
+    fr = fcover(LAI_REF[bi], bi)[..., None]
     # Identical to BIOME_RGB at the reference leaf area; greener when leafier,
     # barer when sparser.  Ice and water keep their table colour.
     mixed = GROUND_RGB[bi] * (1.0 - fc) + CANOPY_RGB[bi] * fc

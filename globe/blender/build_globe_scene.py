@@ -880,7 +880,9 @@ def build_land_cover_group():
     # cream Lake Eyre basin and its channels); in wet country they are
     # darker, denser vegetation along rivers
     dry = b.sub(1.0, wet)
-    land = b.mixc(b.mul(b.mul(hollow, dry), 0.7), land, (0.50, 0.40, 0.26))
+    # vegetation hides bare landform colours: none under closed forest
+    open_ground = b.maprange(cover, 0.65, 0.25, 0.0, 1.0, smooth=True)
+    land = b.mixc(b.mul(b.mul(b.mul(hollow, dry), 0.7), open_ground), land, (0.50, 0.40, 0.26))
     # closed basins on land (endorheic sumps such as Lake Eyre, from the
     # flood-level layer: depth below the basin's spill level).  In dry
     # country their floors are pale salt and clay pans, palest at the
@@ -899,7 +901,9 @@ def build_land_cover_group():
     rock = b.mx(b.mx(b.maprange(h, 4000.0, 6000.0, 0.0, 1.0, smooth=True),
                      b.maprange(gi.outputs["Slope"], 0.12, 0.45, 0.0, 1.0, smooth=True)),
                 b.mul(ridge, 0.5))
-    land = b.mixc(b.mul(rock, b.sub(1.0, b.mul(cover, 0.6))), land, (0.13, 0.10, 0.08))   # dark rocky ranges
+    # bare rock shows only where vegetation is open (or above the tree line)
+    rock_vis = b.mx(open_ground, b.maprange(h, 3500.0, 4500.0, 0.0, 1.0, smooth=True))
+    land = b.mixc(b.mul(rock, rock_vis), land, (0.13, 0.10, 0.08))   # dark rocky ranges
     # permanent snow from the climate: the cell's mean annual temperature,
     # cooled at 6.5 C/km for ground above the regional mean, so peaks carry
     # snow but cold, dry plateaus (Tibet) stay bare.  Snow where it is
@@ -1031,7 +1035,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     bsdf = b.node("ShaderNodeBsdfPrincipled")
     b.feed(bsdf.inputs["Base Color"], base)
     b.feed(bsdf.inputs["Roughness"], col.outputs["Roughness"])
-    bsdf.inputs["Specular IOR Level"].default_value = 0.25   # dry land: little sheen
+    bsdf.inputs["Specular IOR Level"].default_value = 0.04   # land is nearly matte from orbit: a stronger sheen greys out dark forest
     if cover is not None:
         # water lies flat and is smoother: shade it with the sphere's normal
         # (no hillshade of the floor beneath) and a lower roughness
@@ -1050,7 +1054,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         b.feed(bsdf.inputs["Normal"], nn.outputs["Vector"])
         # a calm shallow lake does glint, but at the globe's sun angle that
         # blows out to white specks: damp the specular on modelled water
-        b.feed(bsdf.inputs["Specular IOR Level"], b.sub(0.25, b.mul(cover, 0.15)))
+        b.feed(bsdf.inputs["Specular IOR Level"], b.add(0.04, b.mul(cover, 0.06)))
     out = b.node("ShaderNodeOutputMaterial")
     b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")

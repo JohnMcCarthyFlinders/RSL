@@ -113,7 +113,7 @@ def main(argv=None):
     print(f"read {os.path.basename(a.bluemarble)} {W0} x {H0}")
 
     lai, bio, land, tann = beyer_today(a.beyer_nc, H, W)
-    fc0 = fcover(lai)
+    fc0 = fcover(lai, bio)
     canopy = CANOPY_RGB[bio]
     r, g, b = lin[..., 0], lin[..., 1], lin[..., 2]
     water = ((b > r * 1.05) & (b > g)) | (lin.max(-1) < 0.015)   # sea, lakes, dark wet ground

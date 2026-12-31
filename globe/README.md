@@ -229,6 +229,75 @@ Build with `--no-label` to leave it out.
 The shader writes AOVs `pl_height_above_sea_m`, `pl_land` and
 `pl_elevation_m` for compositing and checks.
 
+## Atmosphere, clouds, stars and lens glow
+
+Built by default (`--no-atmosphere`, `--no-clouds`, `--no-lens-effects` leave
+them out). Every setting is a `pl_` scene property, so it can be changed or
+keyframed in Blender without rebuilding.
+
+* **Atmosphere** (`PL_Atmosphere`, a shell seen by the camera only). Its
+  shader works out how much air each view ray crosses (exponential air, 8 km
+  Rayleigh and 1.2 km aerosol scale heights, Chapman function after Schuler
+  2012), adds the single-scattered sunlight (Rayleigh and aerosol phase
+  functions, sunlight reddened by its own path, ozone absorption) and dims
+  what lies behind. Nothing is ray-marched, so it adds no noise and almost no
+  render time. The inner disc stays clear (`pl_atmo_clear`,
+  `pl_atmo_nadir_haze` 0), so the approved colours seen from above are
+  unchanged; haze builds in the outer ring, the limb glows blue and the
+  terminator orange. Shadow and light rays pass through it, so it does not
+  change the lighting of the ground.
+* **Skylight on the day side only.** The soft blue fill light now comes from
+  `PL_Skylight`, a 100-degree-wide lamp that follows `PL_Sun`. A level sunlit
+  surface gets the same fill as from the old uniform sky, but the planet
+  shadows it, so the night side is dark. `pl_sky_day_only 0` brings back the
+  old uniform sky.
+* **Clouds** (`PL_Clouds`). Procedural: large weather systems carrying small
+  cloud fields, swirled by a slower noise, with more cloud near the ITCZ and
+  the storm tracks and less in the subtropics (`pl_cloud_pattern`), plus thin
+  cirrus. `pl_cloud_cover` is the fraction of the globe under cloud (0.10 by
+  default, calibrated on the shader's own field). The field drifts east by
+  `pl_cloud_drift_deg` and re-forms by `pl_cloud_evolve` per ka (one frame),
+  so an animation shows slow, gentle change; it is illustrative, not modelled
+  weather. The layer sits `pl_cloud_height_km` (6, true km) above the regional
+  mean ground, which is exaggerated like the relief, so it drapes over high
+  country and sits only a few km above the sea at the limb. Clouds cast
+  shadows (`pl_cloud_shadow`).
+* **Stars.** `pipeline/build_star_map.py` writes `tiles/stars.exr` from the
+  HYG database v4.1 (Hipparcos, Yale Bright Star and Gliese catalogues;
+  D. Nash, CC BY-SA 4.0), about 99,000 stars to magnitude 9.5 with colours
+  from B-V, plus a soft Milky Way (a model of the disc, bulge and Great Rift,
+  shaped by the faint stars; `--milky-way` takes an all-sky photograph in
+  galactic coordinates instead). The build turns the sky so the sun sits at its
+  real place among the stars (`pl_star_rotation_deg`), and
+  `pl_star_precession 1` turns it for the precession of Earth's axis at each
+  age (13.97 degrees per ka about the ecliptic pole). Proper motion is left out
+  (`--epoch-ka` moves the stars for a single still). Stars are shown as in a
+  long exposure (`pl_star_brightness`); a true exposure for the sunlit Earth
+  shows none.
+* **Sun disk and lens glow.** The sun's disk shows when it is in frame. A
+  compositor bloom (`PL Lens Effects`) acts only on pixels brighter than
+  `pl_glow_threshold` (2.5: above the label and the brightest ground), so only
+  the sun, its glint and bright stars glow, with slight colour fringing
+  (`pl_glow_dispersion`).
+
+| setting | default | what it does |
+|---|---|---|
+| `pl_atmosphere` / `pl_clouds` / `pl_stars` | 1 | on/off |
+| `pl_atmo_strength` | 1 | brightness of the air glow |
+| `pl_atmo_thickness` | 1 | widens the glow band at the limb (1 = real scale heights) |
+| `pl_atmo_clear` | 1.5 | size of the clear inner disc (higher = clearer) |
+| `pl_atmo_nadir_haze` | 0 | haze straight down (1 = physical) |
+| `pl_atmo_haze` | 1 | dust and aerosol amount |
+| `pl_cloud_cover` | 0.10 | fraction of the globe under cloud |
+| `pl_cloud_drift_deg`, `pl_cloud_evolve` | 0.3, 0.04 | motion per ka (= per frame) |
+| `pl_cloud_height_km` | 6 | above the regional ground |
+| `pl_star_brightness` | 3 | star exposure |
+| `pl_star_precession` | 1 | 0 = today's sky at every age |
+| `pl_glow_strength`, `pl_glow_dispersion` | 0.6, 0.03 | lens glow and fringing |
+
+Low cameras: the sky shells reach about 160 km at vertical exaggeration 10;
+for a camera below that, build with `--no-atmosphere --no-clouds`.
+
 ## Roadmap
 
 1. **Seamless foundation** (this folder). Done here on test data. Next: run on GEBCO 2026.

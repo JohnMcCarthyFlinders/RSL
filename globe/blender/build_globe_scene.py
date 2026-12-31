@@ -698,7 +698,8 @@ def build_climate_group(meta, imgs):
     """
     g, gi, go = new_group(
         "PL Climate",
-        [("Direction", "NodeSocketVector", (1, 0, 0)), ("Time ka", "NodeSocketFloat", 0.0)],
+        [("Direction", "NodeSocketVector", (1, 0, 0)), ("Time ka", "NodeSocketFloat", 0.0),
+         ("Warp deg", "NodeSocketFloat", 0.6)],
         [("Cover", "NodeSocketFloat", None), ("Tree", "NodeSocketFloat", None),
          ("Cold", "NodeSocketFloat", None), ("Ice", "NodeSocketFloat", None),
          ("Wet", "NodeSocketFloat", None), ("Mean temperature C", "NodeSocketFloat", None),
@@ -713,6 +714,21 @@ def build_climate_group(meta, imgs):
     x, y, z = b.sep(d)
     lon = b.math("DEGREES", b.math("ARCTAN2", y, x))
     lat = b.math("DEGREES", b.math("ARCSINE", b.clamp(z, -1.0, 1.0)))
+    # Break up the 0.5 degree grid: warp the lookup with fractal noise, so
+    # biome boundaries become irregular, natural-looking edges (scale from
+    # ~25 to ~300 km) instead of stair-steps along cell edges.
+    warp = gi.outputs["Warp deg"]
+    for idx, off in ((0, (0.0, 0.0, 0.0)), (1, (17.3, -5.1, 9.7))):
+        nz = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+        nz.inputs["Scale"].default_value = 22.0
+        nz.inputs["Detail"].default_value = 6.0
+        nz.inputs["Roughness"].default_value = 0.6
+        b.feed(nz.inputs["Vector"], b.vmath("ADD", d, off))
+        w = b.mul(b.sub(nz.outputs["Fac"], 0.5), b.mul(warp, 3.0))
+        if idx == 0:
+            lon = b.add(lon, b.div(w, b.math("MAXIMUM", b.math("COSINE", b.math("RADIANS", lat)), 0.2)))
+        else:
+            lat = b.add(lat, w)
     u = b.add(b.div(b.add(lon, 180.0), res), pad)
     v = b.add(b.div(b.sub(90.0, lat), res), pad)
     t = b.clamp(gi.outputs["Time ka"], 0.0, meta["frames"] - 1.0001)
@@ -728,7 +744,7 @@ def build_climate_group(meta, imgs):
             px = b.add(b.mul(c, fw), u)
             py = b.add(b.mul(r, fh), v)
             uv = b.comb(b.div(px, AW), b.sub(1.0, b.div(py, AH)), 0.0)
-            tex = b.node("ShaderNodeTexImage", interpolation="Linear", extension="EXTEND")
+            tex = b.node("ShaderNodeTexImage", interpolation="Cubic", extension="EXTEND")
             tex.image = imgs[k]
             b.feed(tex.inputs["Vector"], uv)
             samples.append(tex)
@@ -894,6 +910,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         clim.node_tree = bpy.data.node_groups["PL Climate"]
         b.feed(clim.inputs["Direction"], P)
         b.feed(clim.inputs["Time ka"], b.attr("pl_time_ka"))
+        b.feed(clim.inputs["Warp deg"], b.attr("pl_climate_warp_deg"))
         lc = b.node("ShaderNodeGroup", label="Land cover")
         lc.node_tree = bpy.data.node_groups.get("PL Land Cover") or build_land_cover_group()
         for nm in ("Cover", "Tree", "Cold", "Ice", "Wet", "Biome colour"):
@@ -984,6 +1001,7 @@ SCENE_PROPS = {
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
     "pl_soil_redness": (1.0, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),
     "pl_landform_strength": (1.0, 0.0, 3.0, "How strongly GEBCO landforms show: greener hollows, rockier ridges"),
+    "pl_climate_warp_deg": (0.6, 0.0, 3.0, "Irregular edges between vegetation zones (degrees of warp; 0 = raw 0.5 degree cells)"),
     "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
     # name: (default, min, max, description)
     "pl_time_ka": (0.0, 0.0, 1000.0, "Time before present (ka)"),

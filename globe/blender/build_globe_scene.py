@@ -1305,7 +1305,17 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             b.feed(ld.inputs["Direction"], P)
             sep = b.node("ShaderNodeSeparateColor")
             b.feed(sep.inputs[0], ld.outputs["Color"])
-            st = b.attr("pl_land_detail")
+            st_shelf = b.attr("pl_land_detail")
+            # Today's land already shows Blue Marble's own detail through the
+            # ground colour wherever ground is bare, so adding the high-pass
+            # again there doubled it into a squiggly pattern.  On today's
+            # land the detail is therefore gentle (x0.1 on bare ground, x0.5
+            # under full vegetation, where the colour is the model's smooth
+            # one); the exposed shelf keeps the full strength.
+            bare_t = clim.outputs["Bare fraction"] if "PL_climate_D" in bpy.data.images else 1.0
+            today = b.maprange(elev.outputs["Value"], -30.0, 0.0, 0.0, 1.0, smooth=True)
+            land_k = b.sub(0.5, b.mul(bare_t, 0.4))
+            st = b.mul(st_shelf, b.sub(1.0, b.mul(today, b.sub(1.0, land_k))))
             # R: fine brightness detail.  G, B, A: broad (15-150 km) colour
             # variation borrowed for the exposed shelf, shown where the
             # ground shows between plants
@@ -1325,7 +1335,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             fpl = river_floodplain(b, P, band)
             if fpl is not None:
                 shelf = b.maprange(elev.outputs["Value"], 0.0, -30.0, 0.0, 1.0, smooth=True)
-                vf = b.mul(b.mul(fpl, shelf), b.mul(b.mn(st, 1.0), b.attr("pl_shelf_valleys")))
+                vf = b.mul(b.mul(fpl, shelf), b.mul(b.mn(st_shelf, 1.0), b.attr("pl_shelf_valleys")))
                 vmul = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
                 b.feed(vmul.inputs["Factor"], vf)
                 b.feed(vmul.inputs[6], land_col)

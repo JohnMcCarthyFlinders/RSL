@@ -180,8 +180,12 @@ steps smoothed over ~1.5 kyr:
 ```
 python globe\pipeline\build_climate_layers.py C:\globe\src\climate\LateQuaternary_Environment.nc C:\globe\tiles
 ```
-The scene builder picks up `climate.json` automatically. Land colours are
-set from satellite views of today's biomes; GEBCO landforms (relief against
+The scene builder picks up `climate.json` automatically. Each biome has
+one colour (linear albedo, `BIOME_RGB` in the script) measured from a
+true-colour satellite mosaic of Australia, by vegetation type and not by
+region (farmland classes use darker, natural-vegetation values). The scene
+uses the Standard view transform with sun strength π, so an albedo renders
+as itself with the sun overhead, like a satellite image. GEBCO landforms (relief against
 the L2 regional mean, and slope) add the fine detail. Settings:
 `pl_use_climate`, `pl_land_greenness`, `pl_soil_redness`,
 `pl_landform_strength`, `pl_land_mottle` (off).

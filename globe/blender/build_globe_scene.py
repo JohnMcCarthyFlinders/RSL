@@ -901,6 +901,9 @@ def load_climate(tiles_dir):
     return meta, imgs
 
 
+GROUND_ALPHA_NATIVE = [False]   # set when ground_colour.exr carries the native mask
+
+
 def load_ground_colour(tiles_dir):
     """Bare-ground colour from build_ground_colour.py, or None."""
     mp = os.path.join(tiles_dir, "ground_colour.json")
@@ -910,7 +913,10 @@ def load_ground_colour(tiles_dir):
     img = bpy.data.images.load(path, check_existing=True)
     img.name = "PL_ground_colour"
     img.colorspace_settings.name = "Non-Color"
-    return json.load(open(mp)), img
+    img.alpha_mode = "CHANNEL_PACKED"          # alpha = native Blue Marble colour (data)
+    meta = json.load(open(mp))
+    GROUND_ALPHA_NATIVE[0] = meta.get("alpha") == "native"
+    return meta, img
 
 
 def load_land_detail(tiles_dir):
@@ -1314,15 +1320,24 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             sep = b.node("ShaderNodeSeparateColor")
             b.feed(sep.inputs[0], ld.outputs["Color"])
             st_shelf = b.attr("pl_land_detail")
-            # Today's land already shows Blue Marble's own detail through the
-            # ground colour wherever ground is bare, so adding the high-pass
-            # again there doubled it into a squiggly pattern.  On today's
-            # land the detail is therefore gentle (x0.1 on bare ground, x0.5
-            # under full vegetation, where the colour is the model's smooth
-            # one); the exposed shelf keeps the full strength.
+            # Where the ground colour is Blue Marble's own (bare today) and
+            # that ground shows at this age, it already carries real fine
+            # detail, and adding the high-pass again doubled it into a
+            # squiggly pattern: there the texture is x0.1.  Everywhere else
+            # (dense vegetation, ground colour filled in, e.g. south-west
+            # and south-east Australia where today's land is farmland or
+            # forest) it is at full strength, like the exposed shelf.
             bare_t = clim.outputs["Bare fraction"] if "PL_climate_D" in bpy.data.images else 1.0
+            gmeta = bpy.data.images.get("PL_ground_colour")
+            if gmeta is not None and "PL Ground Colour" in bpy.data.node_groups and GROUND_ALPHA_NATIVE[0]:
+                gcd = b.node("ShaderNodeGroup", label="Ground colour native")
+                gcd.node_tree = bpy.data.node_groups["PL Ground Colour"]
+                b.feed(gcd.inputs["Direction"], P)
+                native = b.mul(gcd.outputs["Alpha"], b.attr("pl_use_ground_colour"))
+            else:
+                native = b.attr("pl_use_ground_colour")    # older ground layer: treat bare ground as native
             today = b.maprange(elev.outputs["Value"], -30.0, 0.0, 0.0, 1.0, smooth=True)
-            land_k = b.sub(0.5, b.mul(bare_t, 0.4))
+            land_k = b.sub(0.8, b.mul(b.mul(native, bare_t), 0.7))   # 0.8 filled, 0.1 native bare
             st = b.mul(st_shelf, b.sub(1.0, b.mul(today, b.sub(1.0, land_k))))
             # R: fine brightness detail.  G, B, A: broad (15-150 km) colour
             # variation borrowed for the exposed shelf, shown where the

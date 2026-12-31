@@ -751,8 +751,9 @@ def build_land_cover_group():
       grass  dry straw to green, by rainfall; tundra brown-grey when cold
       trees  tropical / temperate green to dark boreal, by cold
       colour = soil, covered by vegetation (grass or trees) as leaf cover rises
-    then bare rock with height, land ice, and the snowline.  A soft
-    procedural mottle breaks up the 0.5 deg climate cells.
+    then bare rock with height, land ice, and the snowline.  Real
+    landforms (GEBCO relief and slope) break up the 0.5 deg climate cells;
+    an optional procedural mottle (pl_land_mottle, off by default) remains.
     All colours are linear RGB, set from satellite views of today's biomes.
     """
     g, gi, go = new_group(
@@ -789,20 +790,15 @@ def build_land_cover_group():
     cover = b.clamp(b.add(b.add(gi.outputs["Cover"], b.mul(mottle, amt)),
                           b.sub(b.mul(hollow, 0.15), b.mul(ridge, 0.2))), 0.0, 1.0)
     cold = gi.outputs["Cold"]
-    # arid soils range from red iron-rich sand to pale calcrete and clay pans;
-    # a broad (~300 km) noise picks between them, the same rule everywhere
-    hue = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
-    b.feed(hue.inputs["Vector"], gi.outputs["Position"])
-    hue.inputs["Scale"].default_value = 18.0
-    hue.inputs["Detail"].default_value = 4.0
-    huef = b.clamp(b.add(b.mul(b.maprange(hue.outputs["Fac"], 0.3, 0.7, 0.0, 1.0, smooth=True), 0.5),
-                         b.mul(hollow, 0.6)), 0.0, 1.0)
+    # arid soils range from red iron-rich sand to pale calcrete and clay pans
+    # pale pans and alluvium in hollows, red sand and stony plains elsewhere
+    huef = b.clamp(b.mul(hollow, 0.8), 0.0, 1.0)
     arid = b.mixc(huef, (0.30, 0.105, 0.035), (0.40, 0.27, 0.14))
     soil = b.mixc(wet, arid, (0.10, 0.065, 0.04))
     soil = b.mixc(b.mul(cold, 0.6), soil, (0.22, 0.20, 0.17))
-    grass = b.mixc(wet, (0.17, 0.14, 0.07), (0.06, 0.10, 0.03))
+    grass = b.mixc(wet, (0.17, 0.14, 0.06), (0.07, 0.15, 0.025))
     grass = b.mixc(cold, grass, (0.16, 0.15, 0.10))
-    trees = b.mixc(cold, (0.025, 0.055, 0.018), (0.014, 0.030, 0.020))
+    trees = b.mixc(cold, (0.017, 0.065, 0.012), (0.012, 0.035, 0.016))
     veg = b.mixc(gi.outputs["Tree"], grass, trees)
     land = b.mixc(cover, soil, veg)
     h = gi.outputs["Height above sea m"]
@@ -929,6 +925,9 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         nn = b.node("ShaderNodeVectorMath", operation="NORMALIZE")
         b.feed(nn.inputs[0], nm.outputs[1])
         b.feed(bsdf.inputs["Normal"], nn.outputs["Vector"])
+        # a calm shallow lake does glint, but at the globe's sun angle that
+        # blows out to white specks: damp the specular on modelled water
+        b.feed(bsdf.inputs["Specular IOR Level"], b.sub(0.5, b.mul(cover, 0.4)))
     out = b.node("ShaderNodeOutputMaterial")
     b.feed(out.inputs["Surface"], bsdf.outputs["BSDF"])
     vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
@@ -954,7 +953,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
 
 SCENE_PROPS = {
     "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
-    "pl_land_mottle": (0.12, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
+    "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
     # name: (default, min, max, description)
     "pl_time_ka": (0.0, 0.0, 1000.0, "Time before present (ka)"),
     "pl_sea_level_m": (0.0, -200.0, 50.0, "Sea level relative to present (m)"),
@@ -969,7 +968,7 @@ SCENE_PROPS = {
     "pl_modelled_water_style": (0.0, 0.0, 1.0, "Modelled water (possible lakes, later rivers): 0 = realistic as from space, 1 = flat map tint"),
     "pl_modelled_water_opacity": (1.0, 0.0, 1.0, "Realistic style: how fully the water hides the ground"),
     "pl_modelled_water_edge_m": (2.0, 0.0, 50.0, "Realistic style: soft shoreline, faded in over this many metres below the rim"),
-    "pl_modelled_water_roughness": (0.25, 0.0, 1.0, "Realistic style: surface roughness of the water"),
+    "pl_modelled_water_roughness": (0.45, 0.0, 1.0, "Realistic style: surface roughness of the water"),
     "pl_modelled_water_red": (0.075, 0.0, 1.0, "Realistic modelled water colour (linear), red: turbid olive"),
     "pl_modelled_water_green": (0.100, 0.0, 1.0, "Realistic modelled water colour (linear), green"),
     "pl_modelled_water_blue": (0.070, 0.0, 1.0, "Realistic modelled water colour (linear), blue"),

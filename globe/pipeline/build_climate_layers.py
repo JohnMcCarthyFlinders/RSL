@@ -93,6 +93,36 @@ BIOME_RGB = np.array([
     (0.800, 0.830, 0.880),  # 28 land ice
 ], np.float32)
 
+# Leaf area (x100) at which each BIOME_RGB colour was measured: the
+# Australian median where the biome occurs there, else the global median.
+LAI_REF = np.array([0, 451, 409, 414, 279, 214, 226, 251, 251, 286, 226, 226, 403, 101,
+                    104, 101, 226, 101, 200, 201, 243, 89, 139, 151, 151, 151, 101, 0, 0],
+                   np.float32)
+
+# Colour of a closed canopy of each type (linear albedo).  Within a biome the
+# colour slides between its bare ground and this canopy by fractional cover
+# from leaf area, so e.g. leafy monsoon shrubland in India (LAI ~3) comes out
+# greener than sparse Australian shrubland (LAI ~1) under the same label.
+CANOPY_RGB = np.array([(0.035, 0.050, 0.015)] * 29, np.float32)
+CANOPY_RGB[[4, 5, 6, 7]] = (0.030, 0.048, 0.016)        # temperate forests
+CANOPY_RGB[[8, 9, 10, 11, 18]] = (0.018, 0.030, 0.014)   # boreal
+CANOPY_RGB[[19, 20, 22, 23, 24, 25, 26]] = (0.060, 0.070, 0.030)  # grass, tundra
+
+
+def fcover(lai100):
+    return 1.0 - np.exp(-0.5 * lai100 / 100.0)
+
+
+def biome_ground():
+    """Bare-ground colour per biome, solved so that ground + canopy at the
+    reference cover reproduces the calibrated BIOME_RGB."""
+    fr = fcover(LAI_REF)[:, None]
+    g = (BIOME_RGB - fr * CANOPY_RGB) / np.maximum(1.0 - fr, 0.1)
+    return np.clip(g, 0.02, 0.6).astype(np.float32)
+
+
+GROUND_RGB = biome_ground()
+
 FILL_VARS = ["BIO1", "BIO5", "BIO6", "BIO12", "BIO14", "BIO15"]
 PAD = 2
 
@@ -139,8 +169,20 @@ def encode(biome, lai, t_ann, p_ann):
     wet = smoothstep(np.log(150.0), np.log(1800.0), np.log(np.maximum(np.nan_to_num(p_ann), 1.0)))
     tn = np.nan_to_num(t_ann) / 40.0
     pn = np.nan_to_num(p_ann) / 4000.0
-    rgb = BIOME_RGB[bi].transpose(2, 0, 1)
-    out = np.concatenate([np.stack([cover, tree, cold, ice, wet, tn, pn], 0), rgb], 0).astype(np.float32)
+    fc = fcover(np.nan_to_num(lai))[..., None]
+    fr = fcover(LAI_REF[bi])[..., None]
+    # Identical to BIOME_RGB at the reference leaf area; greener when leafier,
+    # barer when sparser.  Ice and water keep their table colour.
+    mixed = GROUND_RGB[bi] * (1.0 - fc) + CANOPY_RGB[bi] * fc
+    fixed = np.isin(bi, (0, 27, 28))[..., None] | (np.abs(fc - fr) < 1e-4)
+    rgb = np.where(fixed, BIOME_RGB[bi], mixed).transpose(2, 0, 1)
+    # vegetation share and bare fraction, for an external ground colour
+    # (build_ground_colour.py): colour = veg + ground * bare
+    keep = np.isin(bi, (0, 28))[..., None]
+    veg = np.where(keep, BIOME_RGB[bi], CANOPY_RGB[bi] * fc).transpose(2, 0, 1)
+    bare = np.where(keep[..., 0], 0.0, 1.0 - fc[..., 0])[None]
+    out = np.concatenate([np.stack([cover, tree, cold, ice, wet, tn, pn], 0), rgb, veg, bare],
+                         0).astype(np.float32)
     out[:, ~land] = np.nan
     return out
 
@@ -232,7 +274,7 @@ def main(argv=None):
 
     import OpenEXR
     for name, chans in (("climate_A.exr", [0, 1, 2, 3]), ("climate_B.exr", [4, 5, 6]),
-                        ("climate_C.exr", [7, 8, 9])):
+                        ("climate_C.exr", [7, 8, 9]), ("climate_D.exr", [10, 11, 12, 13])):
         img = atlas(chans).astype(np.float16)
         hdr = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
         with OpenEXR.File(hdr, {"RGBA": img}) as ex:
@@ -243,9 +285,10 @@ def main(argv=None):
             "smooth_kyr": a.smooth_kyr, "shelf_fill": "k=7 climate analogues, geo=6",
             "A": ["cover", "tree", "cold", "ice"], "B": ["wet", "t_ann/40", "p_ann/4000", "1"],
             "C": ["biome colour R", "G", "B (linear albedo)", "1"],
+            "D": ["vegetation colour x cover R", "G", "B", "bare fraction"],
             "created": time.strftime("%Y-%m-%d %H:%M:%S")}
     json.dump(meta, open(os.path.join(a.out_dir, "climate.json"), "w"), indent=2)
-    print(f"wrote climate_A.exr, climate_B.exr ({rows * fh} x {cols * fw}), climate.json in {time.time() - t0:.0f}s")
+    print(f"wrote climate_A.exr ... climate_D.exr ({rows * fh} x {cols * fw}), climate.json in {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":

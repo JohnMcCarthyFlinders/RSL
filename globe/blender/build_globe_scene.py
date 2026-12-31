@@ -676,7 +676,7 @@ def load_climate(tiles_dir):
         return None
     meta = json.load(open(mp))
     imgs = {}
-    for k in ("A", "B", "C"):
+    for k in ("A", "B", "C", "D"):
         path = os.path.join(tiles_dir, f"climate_{k}.exr")
         if not os.path.exists(path):
             continue
@@ -687,6 +687,38 @@ def load_climate(tiles_dir):
         img.colorspace_settings.name = "Non-Color"
         imgs[k] = img
     return meta, imgs
+
+
+def load_ground_colour(tiles_dir):
+    """Bare-ground colour from build_ground_colour.py, or None."""
+    mp = os.path.join(tiles_dir, "ground_colour.json")
+    path = os.path.join(tiles_dir, "ground_colour.exr")
+    if not (os.path.exists(mp) and os.path.exists(path)):
+        return None
+    img = bpy.data.images.load(path, check_existing=True)
+    img.name = "PL_ground_colour"
+    img.colorspace_settings.name = "Non-Color"
+    return json.load(open(mp)), img
+
+
+def build_ground_group(meta, img):
+    """PL Ground Colour: equirectangular lookup of the bare-ground colour."""
+    g, gi, go = new_group("PL Ground Colour", [("Direction", "NodeSocketVector", (1, 0, 0))],
+                          [("Color", "NodeSocketColor", None)])
+    b = NB(g)
+    W, H, pad = meta["width"], meta["height"], meta["pad"]
+    d = b.vmath("NORMALIZE", gi.outputs["Direction"])
+    x, y, z = b.sep(d)
+    lon = b.math("DEGREES", b.math("ARCTAN2", y, x))
+    lat = b.math("DEGREES", b.math("ARCSINE", b.clamp(z, -1.0, 1.0)))
+    px = b.add(b.mul(b.div(b.add(lon, 180.0), 360.0), W), pad)
+    py = b.add(b.mul(b.div(b.sub(90.0, lat), 180.0), H), pad)
+    uv = b.comb(b.div(px, W + 2 * pad), b.sub(1.0, b.div(py, H + 2 * pad)), 0.0)
+    tex = b.node("ShaderNodeTexImage", interpolation="Cubic", extension="EXTEND")
+    tex.image = img
+    b.feed(tex.inputs["Vector"], uv)
+    b.t.links.new(tex.outputs["Color"], go.inputs["Color"])
+    return g
 
 
 def build_climate_group(meta, imgs):
@@ -703,7 +735,8 @@ def build_climate_group(meta, imgs):
         [("Cover", "NodeSocketFloat", None), ("Tree", "NodeSocketFloat", None),
          ("Cold", "NodeSocketFloat", None), ("Ice", "NodeSocketFloat", None),
          ("Wet", "NodeSocketFloat", None), ("Mean temperature C", "NodeSocketFloat", None),
-         ("Biome colour", "NodeSocketColor", None)])
+         ("Biome colour", "NodeSocketColor", None),
+         ("Vegetation colour", "NodeSocketColor", None), ("Bare fraction", "NodeSocketFloat", None)])
     b = NB(g)
     W, H, pad = meta["frame_w"], meta["frame_h"], meta["pad"]
     cols, rows = meta["cols"], meta["rows"]
@@ -735,7 +768,7 @@ def build_climate_group(meta, imgs):
     i0 = b.floor(t)
     f = b.sub(t, i0)
     outs = {}
-    for k in [k for k in ("A", "B", "C") if k in imgs]:
+    for k in [k for k in ("A", "B", "C", "D") if k in imgs]:
         samples = []
         for di in (0.0, 1.0):
             i = b.add(i0, di)
@@ -760,6 +793,9 @@ def build_climate_group(meta, imgs):
         outs[k] = (sp.outputs[0], sp.outputs[1], sp.outputs[2], alpha)
         if k == "C":
             b.t.links.new(rgb.outputs[2], go.inputs["Biome colour"])
+        if k == "D":
+            b.t.links.new(rgb.outputs[2], go.inputs["Vegetation colour"])
+            b.t.links.new(alpha, go.inputs["Bare fraction"])
     A, B = outs["A"], outs["B"]
     for name, sock in (("Cover", A[0]), ("Tree", A[1]), ("Cold", A[2]), ("Ice", A[3]),
                        ("Wet", B[0]), ("Mean temperature C", b.mul(B[1], 40.0))):
@@ -789,6 +825,8 @@ def build_land_cover_group():
          ("Latitude deg", "NodeSocketFloat", 0.0),
          ("Slope", "NodeSocketFloat", 0.0),
          ("Relief m", "NodeSocketFloat", 0.0),
+         ("Basin depth m", "NodeSocketFloat", -1000.0),
+         ("Mean temperature C", "NodeSocketFloat", 10.0),
          ("Biome colour", "NodeSocketColor", (0.2, 0.15, 0.08, 1.0))],
         [("Color", "NodeSocketColor", None)])
     b = NB(g)
@@ -839,6 +877,13 @@ def build_land_cover_group():
     # darker, denser vegetation along rivers
     dry = b.sub(1.0, wet)
     land = b.mixc(b.mul(b.mul(hollow, dry), 0.7), land, (0.50, 0.40, 0.26))
+    # closed basins on land (endorheic sumps such as Lake Eyre, from the
+    # flood-level layer: depth below the basin's spill level).  In dry
+    # country their floors are pale salt and clay pans, palest at the
+    # bottom; in wet country they are left to the vegetation.
+    pan = b.mul(b.mul(b.maprange(gi.outputs["Basin depth m"], 1.0, 25.0, 0.0, 1.0, smooth=True),
+                      b.maprange(wet, 0.55, 0.25, 0.0, 1.0, smooth=True)), lf)
+    land = b.mixc(b.mul(pan, 0.85), land, (0.62, 0.52, 0.36))
     dark = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
     b.feed(dark.inputs["Factor"], 1.0)
     b.feed(dark.inputs[6], land)
@@ -852,11 +897,12 @@ def build_land_cover_group():
                 b.mul(ridge, 0.5))
     land = b.mixc(b.mul(rock, b.sub(1.0, b.mul(cover, 0.6))), land, (0.12, 0.08, 0.065))   # dark rocky ranges
     land = b.mixc(gi.outputs["Ice"], land, (0.80, 0.83, 0.88))
-    # snowline falling with latitude (same rule as stage 1, until a
-    # temperature-based snowline replaces it)
-    alat = b.div(b.abs(gi.outputs["Latitude deg"]), 90.0)
-    snow_h = b.mul(b.attr("pl_snowline_equator_m"), b.sub(1.0, b.math("POWER", alat, 1.6)))
-    snow = b.maprange(b.sub(h, snow_h), -150.0, 150.0, 0.0, 1.0, smooth=True)
+    # permanent snow from the climate: the cell's mean annual temperature,
+    # cooled at 6.5 C/km for ground above the regional mean, so peaks carry
+    # snow but cold, dry plateaus (Tibet) stay bare.  Snow where it is
+    # colder than about -6 C, fully by -10 C.
+    t_loc = b.sub(gi.outputs["Mean temperature C"], b.mul(b.math("MAXIMUM", relief, 0.0), 0.0065))
+    snow = b.maprange(t_loc, -5.0, -10.0, 0.0, 1.0, smooth=True)
     land = b.mixc(snow, land, (0.85, 0.87, 0.9))
     b.t.links.new(land, go.inputs["Color"])
     return g
@@ -913,8 +959,25 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
         b.feed(clim.inputs["Warp deg"], b.attr("pl_climate_warp_deg"))
         lc = b.node("ShaderNodeGroup", label="Land cover")
         lc.node_tree = bpy.data.node_groups.get("PL Land Cover") or build_land_cover_group()
-        for nm in ("Cover", "Tree", "Cold", "Ice", "Wet", "Biome colour"):
+        for nm in ("Cover", "Tree", "Cold", "Ice", "Wet", "Biome colour", "Mean temperature C"):
             b.feed(lc.inputs[nm], clim.outputs[nm])
+        if "PL Ground Colour" in bpy.data.node_groups and "PL_climate_D" in bpy.data.images:
+            # true ground colour (Blue Marble bare ground) under each age's
+            # vegetation: vegetation share + ground x bare fraction
+            gc = b.node("ShaderNodeGroup", label="Ground colour (Blue Marble)")
+            gc.node_tree = bpy.data.node_groups["PL Ground Colour"]
+            b.feed(gc.inputs["Direction"], P)
+            under = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+            b.feed(under.inputs["Factor"], 1.0)
+            b.feed(under.inputs[6], gc.outputs["Color"])
+            bf = clim.outputs["Bare fraction"]
+            b.feed(under.inputs[7], b.comb(bf, bf, bf))
+            tot = b.node("ShaderNodeMix", data_type="RGBA", blend_type="ADD")
+            b.feed(tot.inputs["Factor"], 1.0)
+            b.feed(tot.inputs[6], clim.outputs["Vegetation colour"])
+            b.feed(tot.inputs[7], under.outputs[2])
+            b.feed(lc.inputs["Biome colour"],
+                   b.mixc(b.attr("pl_use_ground_colour"), clim.outputs["Biome colour"], tot.outputs[2]))
         b.feed(lc.inputs["Height above sea m"], pal.outputs["Height above sea m"])
         b.feed(lc.inputs["Position"], P)
         b.feed(lc.inputs["Latitude deg"], pal.outputs["Latitude deg"])
@@ -929,6 +992,7 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             b.feed(es.inputs["Direction"], P)
             b.feed(es.inputs["Band"], band)
             b.feed(lc.inputs["Relief m"], b.sub(elev.outputs["Value"], es.outputs["Value"]))
+        b.feed(lc.inputs["Basin depth m"], b.sub(flood_level_socket(b, P, band), elev.outputs["Value"]))
         # keep the stage-1 coast band and snowline on top: blend the climate
         # colour in where it is land, scaled by pl_use_climate
         k = b.mul(pal.outputs["Land"], b.attr("pl_use_climate"))
@@ -1001,6 +1065,7 @@ SCENE_PROPS = {
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),
     "pl_soil_redness": (1.0, 0.0, 1.0, "Arid soil colour: 0 = pale tan, 1 = deep red sand"),
     "pl_landform_strength": (1.0, 0.0, 3.0, "How strongly GEBCO landforms show: greener hollows, rockier ridges"),
+    "pl_use_ground_colour": (1.0, 0.0, 1.0, "Bare-ground colour from Blue Marble (1) or one colour per vegetation type (0)"),
     "pl_climate_warp_deg": (0.6, 0.0, 3.0, "Irregular edges between vegetation zones (degrees of warp; 0 = raw 0.5 degree cells)"),
     "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
     # name: (default, min, max, description)
@@ -1335,7 +1400,9 @@ def main(argv):
     ap.add_argument("--look", type=float, nargs=2, default=(-12.0, 130.0), metavar=("LAT", "LON"))
     ap.add_argument("--alt-km", type=float, default=14000.0)
     ap.add_argument("--lens", type=float, default=50.0)
-    ap.add_argument("--sun", type=float, nargs=2, default=(5.0, 100.0), metavar=("LAT", "LON"))
+    ap.add_argument("--sun", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
+                    help="sub-solar point; default ~10 deg north-west of --look, so the view is lit "
+                         "nearly overhead like a satellite mosaic")
     ap.add_argument("--device", default="CPU", choices=["CPU", "OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"])
     ap.add_argument("--samples", type=int, default=64)
     ap.add_argument("--res", type=int, nargs=2, default=(1920, 1080))
@@ -1384,6 +1451,12 @@ def main(argv):
     if clim:
         build_climate_group(*clim)
         print("using climate layers", clim[0]["source"])
+        if "PL Ground Colour" in bpy.data.node_groups:
+            bpy.data.node_groups.remove(bpy.data.node_groups["PL Ground Colour"])
+        ground = load_ground_colour(tiles)
+        if ground and "D" in clim[1]:
+            build_ground_group(*ground)
+            print("using ground colour", ground[0]["source"])
     lakes_stem = next((f"lakes_{lv}" for lv in (a.level, "L1", "L2")
                        if os.path.exists(os.path.join(tiles, f"lakes_{lv}.json"))), None)
     if "PL Possible Lakes" in bpy.data.node_groups:
@@ -1445,7 +1518,8 @@ def main(argv):
     else:
         scene["pl_flat_sea"] = 1.0
 
-    setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, a.sun[0], a.sun[1], a.lens)
+    sun = a.sun or (min(a.look[0] + 6.0, 80.0), a.look[1] - 8.0)
+    setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, sun[0], sun[1], a.lens)
     configure_render(scene, a.device, a.samples, a.res, a.dicing_px, a.texture_cache)
     if not a.no_label:
         add_time_label(scene, scene.camera, a.res)

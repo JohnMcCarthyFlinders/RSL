@@ -1626,6 +1626,21 @@ def aim(ob, target=(0, 0, 0)):
     ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
 
 
+def tilt_camera(cam, tilt_deg, heading_deg):
+    """Point the camera tilt_deg away from straight down, towards a compass heading, horizon level."""
+    from mathutils import Matrix, Vector
+    up = cam.location.normalized()
+    north = (Vector((0, 0, 1)) - up * up.z).normalized()
+    east = north.cross(up).normalized()
+    h = math.radians(heading_deg)
+    along = (north * math.cos(h) + east * math.sin(h)).normalized()
+    t = math.radians(tilt_deg)
+    d = (-up * math.cos(t) + along * math.sin(t)).normalized()
+    y = (up - d * up.dot(d)).normalized()
+    x = y.cross(-d).normalized()
+    cam.rotation_euler = Matrix((x, y, -d)).transposed().to_euler()
+
+
 def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens_mm):
     cam = bpy.data.objects.get("PL_Camera")
     if cam is None:
@@ -2379,6 +2394,9 @@ def main(argv):
     ap.add_argument("--look", type=float, nargs=2, default=(-12.0, 130.0), metavar=("LAT", "LON"))
     ap.add_argument("--alt-km", type=float, default=14000.0)
     ap.add_argument("--lens", type=float, default=50.0)
+    ap.add_argument("--tilt", type=float, default=0.0,
+                    help="tilt the camera this many degrees from straight down towards --heading, to see the horizon")
+    ap.add_argument("--heading", type=float, default=90.0, help="compass direction of the tilt (90 = east)")
     ap.add_argument("--sun", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
                     help="sub-solar point; default ~10 deg north-west of --look, so the view is lit "
                          "nearly overhead like a satellite mosaic")
@@ -2533,6 +2551,8 @@ def main(argv):
 
     sun = a.sun or (min(a.look[0] + 6.0, 80.0), a.look[1] - 8.0)
     cam, sun_ob = setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, sun[0], sun[1], a.lens)
+    if a.tilt:
+        tilt_camera(cam, a.tilt, a.heading)
     drive_sun_direction(scene, sun_ob)
     add_skylight_lamp(scene, sun_ob)
     stars_img, stars_meta = load_stars(tiles)

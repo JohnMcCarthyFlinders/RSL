@@ -161,17 +161,31 @@ on the full 15″ grid for one region and reports where it is.
 
 **Possible lakes (one rule everywhere).** A closed basin on today's
 seafloor (spill level below 0 m) that the sea level of the time leaves cut
-off is drawn as a *possible lake*: the area below its spill level, in the
-shared "modelled water" look, with no claimed level, since such lakes were
-not always full. The default look is realistic, like shallow turbid inland
-water seen from orbit: an even olive colour, smooth surface, soft shoreline,
-no depth shading. `pl_modelled_water_style` = 1 switches to a flat map tint.
-Basins on present-day land (Lake Eyre, the Caspian) are left out, and so are
-basins smaller than `pl_lake_min_km2` (default 500 km² for whole-globe
-views; lower it for regional renders). Build the layer with `build_flood_level.py ... --lakes
-D:\globe\src\lakes_1min.npy`, tile it with `--layer lakes`, and switch it
-with `pl_show_lakes`. Palaeorivers will use the same `PL Modelled Water`
-node group and `pl_modelled_water_*` colour.
+off is drawn as a *possible lake*, filled to its spill level. The surface is
+flat at that level (no lake-floor relief shows under low sun), in the shared
+"modelled water" look: turbid inland water as seen from orbit, paler over
+shallows and darker over deep water (`pl_modelled_water_depth_m`), with soft
+natural variation. `pl_modelled_water_style` = 1 switches to a flat map tint.
+Basins smaller than `pl_lake_min_km2` (default 500 km² for whole-globe views;
+lower it for regional renders) are left out, and so are lakes under Beyer
+land ice. Build the layer with `build_flood_level.py ... --lakes
+C:\globe\src\lakes_1min.npy`, tile it with `--layer lakes`, and switch it with
+`pl_show_lakes`. The flood step also reports whether present-day seas behind
+narrow straits (Azov, Marmara, Black Sea, Baltic, Red Sea, Persian Gulf) come
+out joined to the ocean today; nothing is fixed by hand.
+
+**Present-day lakes.** Large lakes that exist today (the Caspian, Baikal,
+the Great Lakes, Victoria ...) are drawn at today's outline and surface level
+at every age, except under ice. Outlines: Natural Earth 1:10m lakes (public
+domain), class "Lake" only, so intermittent salt lakes (Kati Thanda-Lake Eyre)
+stay salt pans and reservoirs are left out; enclosed seas from Natural
+Earth's ocean layer (the Caspian) are added. Level: median GEBCO height on
+the outline. `python globe\pipeline\build_present_lakes.py
+C:\globe\src\gebco2026_subice.npy C:\globe\tiles`; switch with
+`pl_show_present_lakes`.
+
+**Salt pans.** Dry closed basins on land are tinted as salt or clay crust
+with organic texture, only where the real (Blue Marble) ground is pale.
 
 **Climate-driven land (stage 2).** `build_climate_layers.py` turns the
 Beyer, Krapp & Manica (2020) reconstruction into smooth look values (cover,

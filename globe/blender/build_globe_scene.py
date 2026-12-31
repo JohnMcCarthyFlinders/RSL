@@ -507,7 +507,9 @@ def load_udim(tiles_dir, stem):
     udim_path = os.path.join(tiles_dir, f"{stem}.<UDIM>.exr")
     if name in bpy.data.images:
         old = bpy.data.images[name]
-        if bpy.path.abspath(old.filepath) == udim_path and old.source == "TILED":
+        same = (os.path.normcase(os.path.abspath(bpy.path.abspath(old.filepath)))
+                == os.path.normcase(os.path.abspath(udim_path)))
+        if same and old.source == "TILED":
             # already loaded in this build (e.g. --proxy L2 after the smooth
             # L2 layer): removing it would leave the first user's nodes empty
             return old, meta

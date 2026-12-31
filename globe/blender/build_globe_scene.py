@@ -841,8 +841,36 @@ def river_factor(b, P, band, elev_value, texel_m):
     below = b.math("LESS_THAN", elev_value, s_eff)
     joined = b.math("GREATER_THAN", s_eff, flood_level_socket(b, P, band))
     amt = b.mul(amt, b.sub(1.0, b.mul(below, joined)))
-    amt = b.mul(amt, b.attr("pl_show_rivers"))
+    show = b.attr("pl_show_rivers")
+    amt = b.mul(amt, show)
+    # riparian corridor: in dry country rivers are seen from orbit mostly as
+    # dark lines of trees along the banks, out to pl_riparian_width_x river
+    # widths on each side (scaled with the river, so it follows the width setting)
+    reach = b.mul(b.mul(half, 2.0), b.mx(b.attr("pl_riparian_width_x"), 0.0))
+    corr = b.maprange(d, half, b.add(half, b.mx(reach, 1.0)), 1.0, 0.0, smooth=True)
+    vis = b.maprange(q, b.mul(minq, 0.5), minq, 0.0, 1.0, smooth=True)
+    corr = b.mul(b.mul(b.mul(corr, vis), b.sub(1.0, b.mul(below, joined))), show)
+    corr = b.mul(corr, b.maprange(ud, b.add(b.add(half, reach), 0.6 * texel_m),
+                                  b.add(b.add(half, reach), 0.9 * texel_m), 1.0, 0.0))
+    RIVER_CORRIDOR[0] = corr
     return amt, b.attr("pl_river_depth_m")
+
+
+def river_valley_fields(b, P, band):
+    """For other layers (e.g. the invented shelf texture following the
+    valleys): (distance to the nearest river centreline in m, log10 of that
+    river's largest discharge in m3/s), or (None, None) without river layers.
+    Static through time; the river network itself never moves."""
+    if "PL River UD" not in bpy.data.node_groups:
+        return None, None
+    out = []
+    for name in ("PL River UD", "PL River LQ"):
+        n = b.node("ShaderNodeGroup", label=name)
+        n.node_tree = bpy.data.node_groups[name]
+        b.feed(n.inputs["Direction"], P)
+        b.feed(n.inputs["Band"], band)
+        out.append(n.outputs["Value"])
+    return out[0], out[1]
 
 
 def load_climate(tiles_dir):
@@ -1340,6 +1368,19 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
     riv, riv_depth = river_factor(b, P, band, elev.outputs["Value"], RIVER_TEXEL_M[0])
     if riv is not None:
         riv = b.mul(riv, no_ice)
+        # riparian trees darken the land along the river (darken blend, so
+        # forest that is already darker is left alone), not under lakes or ice
+        corr = b.mul(RIVER_CORRIDOR[0], b.mul(no_ice, b.attr("pl_riparian_strength")))
+        if lake is not None:
+            corr = b.mul(corr, b.sub(1.0, lake))
+        rp = b.node("ShaderNodeCombineColor")
+        for sock, ch in zip(rp.inputs, ("red", "green", "blue")):
+            b.feed(sock, b.attr(f"pl_riparian_{ch}"))
+        dk = b.node("ShaderNodeMix", data_type="RGBA", blend_type="DARKEN")
+        b.feed(dk.inputs["Factor"], corr)
+        b.feed(dk.inputs[6], base)
+        b.feed(dk.inputs[7], rp.outputs[0])
+        base = dk.outputs[2]
         if lake is None:
             lake, lake_depth = riv, riv_depth
         else:
@@ -1408,11 +1449,17 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
 # ----------------------------------------------------------------------------
 
 RIVER_TEXEL_M = [5000.0]   # set by main() from the river layers
+RIVER_CORRIDOR = [0.0]     # riparian corridor socket, set by river_factor()
 
 SCENE_PROPS = {
     "pl_show_rivers": (1.0, 0.0, 1.0, "1 = draw palaeorivers (needs the river layers from build_rivers.py)"),
     "pl_river_width_scale": (20.0, 0.0, 100.0, "River width x this: 20 for whole-globe views (largest rivers only, with pl_river_min_q_m3s 300); 1 = true width (w = 7 sqrt(Q) m) for regional views"),
     "pl_river_min_q_m3s": (300.0, 0.0, 10000.0, "Smallest mean discharge drawn as a river (m3/s): 300 for whole-globe views, about 5 for regional views"),
+    "pl_riparian_strength": (0.8, 0.0, 1.0, "Riparian trees: how strongly the land along rivers darkens to pl_riparian_* (0 = off)"),
+    "pl_riparian_width_x": (2.0, 0.0, 20.0, "Riparian corridor reach on each side, in river widths"),
+    "pl_riparian_red": (0.030, 0.0, 1.0, "Riparian woodland colour (linear), red"),
+    "pl_riparian_green": (0.042, 0.0, 1.0, "Riparian woodland colour (linear), green"),
+    "pl_riparian_blue": (0.014, 0.0, 1.0, "Riparian woodland colour (linear), blue"),
     "pl_river_depth_m": (18.0, 0.1, 100.0, "Depth used for the river water's tone (shallow = paler; ~18 gives the mid-tone of big rivers from orbit)"),
     "pl_use_climate": (1.0, 0.0, 1.0, "1 = land colour from the Beyer 2020 climate and vegetation layers, 0 = simple height colours"),
     "pl_land_greenness": (1.0, 0.0, 2.0, "Overall greenness: scales the model's vegetation cover (1 = as modelled)"),

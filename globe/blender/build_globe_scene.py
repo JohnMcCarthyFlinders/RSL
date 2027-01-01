@@ -1535,6 +1535,48 @@ SCENE_PROPS = {
     "pl_seabed_ao_strength": (0.6, 0.0, 1.0, "Seafloor occlusion strength (needs --seabed-ao)"),
     "pl_seabed_ao_distance_m": (30.0, 0.0, 5000.0, "Seafloor occlusion search height (true m)"),
     "pl_flat_sea": (0.0, 0.0, 1.0, "1 = flatten the seafloor to the sea surface and colour by depth (no water shell needed)"),
+    # atmosphere (seen by the camera only; does not change the lighting of the ground)
+    "pl_atmosphere": (1.0, 0.0, 1.0, "1 = atmosphere glow and haze on, 0 = off"),
+    "pl_atmo_strength": (1.0, 0.0, 5.0, "Brightness of the scattered light in the air (1 = single scattering)"),
+    "pl_atmo_nadir_haze": (0.0, 0.0, 1.0, "Haze looking straight down: 0 = none (surface colours exactly as approved), 1 = physical"),
+    "pl_atmo_clear": (3.0, 0.0, 20.0, "Clear core: haze fades in only where the view crosses this many extra air masses (3 = about 75 deg from straight down)"),
+    "pl_atmo_thickness": (1.0, 0.2, 5.0, "Scale heights x this: above 1 widens the glow band at the horizon"),
+    "pl_atmo_density": (1.0, 0.0, 5.0, "Air (Rayleigh, blue) amount x this"),
+    "pl_atmo_haze": (1.0, 0.0, 10.0, "Aerosol (dust, haze; whitish, glows round the sun) amount x this"),
+    "pl_atmo_ozone": (1.0, 0.0, 5.0, "Ozone amount x this: absorbs orange light, keeps the limb and twilight blue"),
+    "pl_atmo_multiple": (0.5, 0.0, 5.0, "Multiple-scattering fill: pale blue haze where the air is thick (horizon, limb)"),
+    "pl_airglow": (0.0, 0.0, 10.0, "Faint green airglow line on the night-side limb (0 = off; real airglow is far fainter than day)"),
+    # clouds
+    "pl_clouds": (1.0, 0.0, 1.0, "1 = clouds on, 0 = off"),
+    "pl_cloud_cover": (0.10, 0.0, 1.0, "Fraction of the globe under cloud (0.10 leaves about 90% of the surface in view)"),
+    "pl_cloud_opacity": (0.9, 0.0, 1.0, "How fully a thick cloud hides the ground"),
+    "pl_cloud_wisp": (1.0, 0.0, 3.0, "How much thin cloud breaks into wisps and small cells (0 = smooth edges)"),
+    "pl_cloud_softness": (0.03, 0.002, 0.3, "Cloud edges: higher = softer, wispier"),
+    "pl_cloud_scale": (3.0, 0.5, 20.0, "Cloud pattern scale: higher = smaller cloud systems"),
+    "pl_cloud_pattern": (1.0, 0.0, 3.0, "Strength of the real latitude pattern (cloudy equator and storm tracks, clear subtropics)"),
+    "pl_cloud_height_km": (6.0, 0.5, 20.0, "Cloud layer height above the regional ground (true km; the ground itself is exaggerated)"),
+    "pl_cloud_drift_deg": (0.3, -30.0, 30.0, "Eastward drift of the cloud field per ka (= per frame), degrees"),
+    "pl_cloud_evolve": (0.04, 0.0, 2.0, "How fast clouds re-form per ka (= per frame)"),
+    "pl_cirrus": (1.0, 0.0, 3.0, "Thin high streaks of cirrus x this (0 = none)"),
+    "pl_cloud_albedo": (0.85, 0.0, 1.0, "Cloud top brightness (albedo)"),
+    "pl_cloud_shadow": (0.6, 0.0, 1.0, "Darkness of cloud shadows on the ground (0 = no shadows)"),
+    # sky
+    "pl_stars": (1.0, 0.0, 1.0, "1 = star background on, 0 = off (true exposure for the sunlit Earth shows no stars)"),
+    "pl_star_brightness": (3.0, 0.0, 1000.0, "Star brightness (a long-exposure look; physical is far darker)"),
+    "pl_star_precession": (1.0, 0.0, 1.0, "1 = turn the sky for precession of Earth's axis at each age, 0 = today's sky at every age"),
+    "pl_star_rotation_deg": (0.0, 0.0, 360.0, "Sidereal angle: set by the build so the sun sits at its place among the stars"),
+    "pl_obliquity_deg": (23.44, 21.0, 25.0, "Tilt of Earth's axis used for the sky"),
+    "pl_sky_day_only": (1.0, 0.0, 1.0, "1 = skylight only from the sunlit sky, so the night side is dark; 0 = skylight everywhere (older look)"),
+    "pl_sun_disk": (1.0, 0.0, 1.0, "1 = the sun's disk shows when it is in the frame"),
+    "pl_sun_x": (0.0, -100.0, 100.0, "Sun direction (driven by PL_Sun)"),
+    "pl_sun_y": (0.0, -100.0, 100.0, "Sun direction (driven by PL_Sun)"),
+    "pl_sun_z": (1.0, -100.0, 100.0, "Sun direction (driven by PL_Sun)"),
+    # lens
+    "pl_glow_threshold": (2.5, 0.0, 1.0e5, "Only pixels brighter than this glow (above the label and the brightest ground)"),
+    "pl_glow_max": (12.0, 0.0, 1.0e5, "Brightest value fed into the glow (keeps the sun's halo lens-sized)"),
+    "pl_glow_strength": (0.6, 0.0, 5.0, "Strength of the glow round the sun, its glint and bright stars"),
+    "pl_glow_size": (0.6, 0.0, 1.0, "Size of that glow"),
+    "pl_glow_dispersion": (0.03, 0.0, 1.0, "Colour fringing of the glow, like a real lens (0 = none)"),
 }
 
 
@@ -1619,6 +1661,21 @@ def aim(ob, target=(0, 0, 0)):
     ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
 
 
+def tilt_camera(cam, tilt_deg, heading_deg):
+    """Point the camera tilt_deg away from straight down, towards a compass heading, horizon level."""
+    from mathutils import Matrix, Vector
+    up = cam.location.normalized()
+    north = (Vector((0, 0, 1)) - up * up.z).normalized()
+    east = north.cross(up).normalized()
+    h = math.radians(heading_deg)
+    along = (north * math.cos(h) + east * math.sin(h)).normalized()
+    t = math.radians(tilt_deg)
+    d = (-up * math.cos(t) + along * math.sin(t)).normalized()
+    y = (up - d * up.dot(d)).normalized()
+    x = y.cross(-d).normalized()
+    cam.rotation_euler = Matrix((x, y, -d)).transposed().to_euler()
+
+
 def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens_mm):
     cam = bpy.data.objects.get("PL_Camera")
     if cam is None:
@@ -1638,26 +1695,564 @@ def setup_camera_light(scene, look_lat, look_lon, alt_km, sun_lat, sun_lon, lens
     sun.data.angle = math.radians(0.53)
     sun.location = latlon_vec(sun_lat, sun_lon, 30.0)
     aim(sun)
+    return cam, sun
+
+
+# ----------------------------------------------------------------------------
+# atmosphere, clouds, stars, sun disk and lens glow
+# ----------------------------------------------------------------------------
+#
+# The atmosphere is a shell whose surface shader works out, for each camera
+# ray, how much air the ray crosses on its way to the ground (or past the
+# limb) in an exponential atmosphere (Rayleigh scale height 8 km, aerosol
+# 1.2 km), using Schuler's 2012 approximation of the Chapman function.  It
+# adds the single-scattered sunlight along that path (Rayleigh and
+# Cornette-Shanks aerosol phase functions, with the sunlight itself reddened
+# by its own path through the air, so the terminator glows orange) and dims
+# what lies behind by the path's transmittance.  Nothing is ray-marched, so it
+# costs almost nothing and has no noise.  Straight down, the haze is scaled by
+# pl_atmo_nadir_haze, so the approved surface colours are unchanged when it is
+# 0 and nearly unchanged at the default.
+# Only camera rays see the shell; shadow and light rays pass straight through,
+# so the lighting of the ground is not changed.
+
+RAYLEIGH_TAU = (0.046, 0.108, 0.265)   # vertical optical depth at 680/550/440 nm
+OZONE_TAU = (0.020, 0.035, 0.001)       # Chappuis band, vertical (makes the limb and twilight blue)
+MIE_TAU = 0.03                          # clear-sky aerosol optical depth
+MIE_G = 0.76
+MIE_ALBEDO = 0.9
+SUN_RADIUS_RAD = math.radians(0.2665)
+SKY_RGB = (0.45, 0.6, 0.85)
+SKY_STRENGTH = 0.45
+
+
+def _vexp_neg(b, v):
+    return b.vmath("POWER", (math.e, math.e, math.e), b.vmath("SCALE", v, scale=-1.0))
+
+
+def _smooth(b, v, lo, hi):
+    return b.maprange(v, lo, hi, 0.0, 1.0, clamp=True, smooth=True)
+
+
+def sun_dir_socket(b):
+    return b.vmath("NORMALIZE", b.comb(b.attr("pl_sun_x"), b.attr("pl_sun_y"), b.attr("pl_sun_z")))
+
+
+def build_atmosphere_material():
+    mat = bpy.data.materials.get("PL_Atmosphere") or bpy.data.materials.new("PL_Atmosphere")
+    mat.use_nodes = True
+    t = mat.node_tree
+    t.nodes.clear()
+    b = NB(t)
+    Rk = R_EARTH_M / 1000.0
+    geo = b.node("ShaderNodeNewGeometry")
+    P = geo.outputs["Position"]
+    D = b.vmath("SCALE", geo.outputs["Incoming"], scale=-1.0)      # view ray direction
+    S = sun_dir_socket(b)
+    k = b.mx(b.attr("pl_atmo_thickness"), 0.05)
+    HR, HM = b.mul(8.0, k), b.mul(1.2, k)
+    tstar = b.mul(b.vmath("DOT_PRODUCT", P, D), -1.0)              # to the ray's closest approach
+    Pc = b.vmath("ADD", P, b.vmath("SCALE", D, scale=tstar))
+    bk = b.mul(b.vmath("LENGTH", Pc), 1000.0)                      # closest approach radius, km
+    hit = b.math("LESS_THAN", bk, Rk)                              # ray meets the ground
+    mu_g = b.math("SQRT", b.mx(b.sub(1.0, b.math("POWER", b.div(bk, Rk), 2.0)), 0.0))
+    hb = b.mx(b.sub(bk, Rk), 0.0)
+    nadir = b.attr("pl_atmo_nadir_haze")
+
+    def chapman_c(H):
+        return b.math("SQRT", b.div(math.pi * Rk / 2.0, H))
+
+    def view_column(H):
+        """air crossed by the view ray, in units of the vertical column"""
+        c = chapman_c(H)
+        ch = b.div(c, b.add(b.mul(b.sub(c, 1.0), mu_g), 1.0))
+        # keep the inner disc clear: below pl_atmo_clear extra air masses the
+        # haze fades in smoothly from pl_atmo_nadir_haze to the full amount
+        ramp = _smooth(b, ch, 1.0, b.add(1.0, b.attr("pl_atmo_clear")))
+        ground = b.mul(ch, b.add(nadir, b.mul(b.sub(1.0, nadir), ramp)))
+        limb = b.mul(b.mul(2.0, c), b.math("EXPONENT", b.div(b.mul(hb, -1.0), H)))
+        return b.add(limb, b.mul(hit, b.sub(ground, limb)))
+
+    dens = b.attr("pl_atmo_density")
+    haze = b.attr("pl_atmo_haze")
+    tauR = b.vmath("SCALE", RAYLEIGH_TAU, scale=b.mul(dens, view_column(HR)))
+    tauM = b.mul(b.mul(MIE_TAU, haze), view_column(HM))
+    tauT = b.vmath("ADD", tauR, tauM)
+    # Ozone is left out of the view path: over land near the horizon it tints
+    # the ground purple, which photographs don't show (multiple scattering
+    # fills it in).  It stays in the sunlight path, for the blue twilight band.
+    T_air = _vexp_neg(b, tauT)
+    T = T_air
+    oz = b.attr("pl_atmo_ozone")
+
+    # where the light is scattered: the ground point, or the limb's tangent point
+    tq = b.sub(tstar, b.mul(mu_g, R_BU))
+    Q = b.vmath("ADD", P, b.vmath("SCALE", D, scale=tq))
+    nQ = b.vmath("NORMALIZE", Q)
+    hQ = b.mx(b.sub(b.mul(b.vmath("LENGTH", Q), 1000.0), Rk), 0.0)
+    mu_s = b.vmath("DOT_PRODUCT", nQ, S)
+    mu_sp = b.mx(mu_s, 0.0)
+
+    def sun_column(H):
+        c = chapman_c(H)
+        ch = b.div(c, b.add(b.mul(b.sub(c, 1.0), mu_sp), 1.0))
+        # taken one scale height up, where most of the light on a slant path
+        # is scattered; at the ground point itself it would over-redden
+        return b.mul(ch, b.math("EXPONENT", b.sub(b.div(b.mul(hQ, -1.0), H), 1.0)))
+
+    tauS = b.vmath("ADD", b.vmath("SCALE", RAYLEIGH_TAU, scale=b.mul(dens, sun_column(HR))),
+                   b.mul(b.mul(MIE_TAU, haze), sun_column(HM)))
+    o_sun = b.div(1.0, b.math("SQRT", b.add(b.mul(mu_sp, mu_sp), 50.0 / Rk)))
+    tauS = b.vmath("ADD", tauS, b.vmath("SCALE", OZONE_TAU, scale=b.mul(oz, o_sun)))
+    Ts = _vexp_neg(b, tauS)
+    # Earth's shadow: the air above a point stays lit a little past sunset
+    dip = b.math("SQRT", b.div(b.mul(2.0, b.add(hQ, b.mul(0.5, HR))), Rk))
+    lit = b.maprange(mu_s, b.sub(-0.02, dip), 0.03, 0.0, 1.0, clamp=True, smooth=True)
+
+    cos_t = b.vmath("DOT_PRODUCT", D, S)
+    c2 = b.add(1.0, b.mul(cos_t, cos_t))
+    pR = b.mul(3.0 / (16.0 * math.pi), c2)
+    g = MIE_G
+    pM = b.div(b.mul(3.0 / (8.0 * math.pi) * (1 - g * g) / (2 + g * g), c2),
+               b.math("POWER", b.sub(1 + g * g, b.mul(2 * g, cos_t)), 1.5))
+    scat = b.vmath("ADD", b.vmath("SCALE", tauR, scale=pR), b.vmath("SCALE", (1.0, 1.0, 1.0),
+                                                                     scale=b.mul(b.mul(tauM, MIE_ALBEDO), pM)))
+    frac = b.vmath("DIVIDE", scat, b.vmath("ADD", tauT, (1e-6, 1e-6, 1e-6)))
+    L = b.vmath("MULTIPLY", frac, b.vmath("SUBTRACT", (1.0, 1.0, 1.0), T_air))
+    L = b.vmath("MULTIPLY", L, Ts)
+    # multiple scattering, roughly: light scattered more than once fills in
+    # what extinction removes with a pale blue haze, so far clouds and land
+    # near the horizon read blue-white rather than sunset-tan
+    ms = b.vmath("MULTIPLY", (0.06, 0.075, 0.095), b.vmath("SUBTRACT", (1.0, 1.0, 1.0), T_air))
+    L = b.vmath("ADD", L, b.vmath("SCALE", ms, scale=b.attr("pl_atmo_multiple")))
+    L = b.vmath("SCALE", L, scale=b.mul(b.mul(math.pi, b.attr("pl_atmo_strength")), lit))
+    # airglow: the faint green line seen on the night-side limb from orbit
+    ag = b.mul(b.mul(b.attr("pl_airglow"), b.sub(1.0, lit)), b.sub(1.0, hit))
+    ag = b.mul(ag, b.math("EXPONENT", b.mul(-0.5, b.math("POWER", b.div(b.sub(hb, b.mul(95.0, k)), b.mul(4.0, k)), 2.0))))
+    L = b.vmath("ADD", L, b.vmath("SCALE", (0.006, 0.02, 0.008), scale=ag))
+
+    em = b.node("ShaderNodeEmission")
+    b.feed(em.inputs["Color"], L)
+    em.inputs["Strength"].default_value = 1.0
+    tr = b.node("ShaderNodeBsdfTransparent")
+    b.feed(tr.inputs["Color"], T)
+    air = b.node("ShaderNodeAddShader")
+    b.feed(air.inputs[0], em.outputs[0])
+    b.feed(air.inputs[1], tr.outputs[0])
+    clear = b.node("ShaderNodeBsdfTransparent")
+    lp = b.node("ShaderNodeLightPath")
+    on = b.mul(b.mul(lp.outputs["Is Camera Ray"], b.sub(1.0, geo.outputs["Backfacing"])), b.attr("pl_atmosphere"))
+    mix = b.node("ShaderNodeMixShader")
+    b.feed(mix.inputs[0], on)
+    b.feed(mix.inputs[1], clear.outputs[0])
+    b.feed(mix.inputs[2], air.outputs[0])
+    out = b.node("ShaderNodeOutputMaterial")
+    b.feed(out.inputs["Surface"], mix.outputs[0])
+    return mat
+
+
+# Cloud cover: threshold of the cloud field that leaves the given fraction of
+# the globe (area-weighted) cloudy.  Measured from the shader's own field
+# (equirectangular render of the field over frames 1, 30, 60 and 101).
+CLOUD_THR_SHIFT = 2.5
+CLOUD_COVER_TABLE = [(0.0, 0.83), (0.02, 0.668), (0.05, 0.6375), (0.1, 0.609), (0.2, 0.575),
+                     (0.3, 0.550), (0.5, 0.510), (0.7, 0.469), (0.9, 0.410), (1.0, 0.20)]
+
+
+def build_cloud_material():
+    mat = bpy.data.materials.get("PL_Clouds") or bpy.data.materials.new("PL_Clouds")
+    mat.use_nodes = True
+    t = mat.node_tree
+    t.nodes.clear()
+    b = NB(t)
+    P = b.node("ShaderNodeTexCoord").outputs["Object"]
+    n = b.vmath("NORMALIZE", P)
+    age = b.attr("pl_time_ka")
+    # drift: the whole field turns slowly eastward, one step per ka
+    rot = b.node("ShaderNodeVectorRotate", rotation_type="Z_AXIS")
+    b.feed(rot.inputs["Vector"], n)
+    b.feed(rot.inputs["Angle"], b.mul(age, b.mul(b.attr("pl_cloud_drift_deg"), -math.pi / 180.0)))
+    nr = rot.outputs["Vector"]
+    W = b.mul(age, b.attr("pl_cloud_evolve"))
+    # swirls: warp the coordinates by a larger, slower noise
+    warp = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    b.feed(warp.inputs["Vector"], nr)
+    b.feed(warp.inputs["W"], b.add(b.mul(W, 0.5), 11.3))
+    warp.inputs["Scale"].default_value = 1.6
+    warp.inputs["Detail"].default_value = 2.0
+    wv = b.vmath("SUBTRACT", warp.outputs["Color"], (0.5, 0.5, 0.5))
+    nw = b.vmath("ADD", nr, b.vmath("SCALE", wv, scale=0.55))
+    # weather systems (large, smooth) carrying cloud fields (small, cellular)
+    big = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    b.feed(big.inputs["Vector"], nw)
+    b.feed(big.inputs["W"], W)
+    b.feed(big.inputs["Scale"], b.attr("pl_cloud_scale"))
+    big.inputs["Detail"].default_value = 3.0
+    big.inputs["Roughness"].default_value = 0.5
+    small = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    b.feed(small.inputs["Vector"], nw)
+    b.feed(small.inputs["W"], b.add(W, 5.1))
+    b.feed(small.inputs["Scale"], b.mul(b.attr("pl_cloud_scale"), 7.0))
+    small.inputs["Detail"].default_value = 10.0
+    small.inputs["Roughness"].default_value = 0.62
+    small.inputs["Lacunarity"].default_value = 2.2
+    d = b.add(b.mul(0.65, big.outputs["Fac"]), b.mul(0.35, small.outputs["Fac"]))
+    d = b.add(d, b.mul(0.5, b.sub(b.mul(0.65, big.outputs["Fac"]), 0.325)))   # more contrast at large scale
+    # where clouds form: ITCZ near 6 N and the storm tracks near 55-60 deg;
+    # the subtropical highs near 25 deg are clearer (MODIS cloud climatology)
+    lat = b.mul(b.math("ARCSINE", b.sep(n)[2]), 180.0 / math.pi)
+    alat = b.abs(lat)
+
+    def gauss(x, mu, s):
+        return b.math("EXPONENT", b.mul(-0.5, b.math("POWER", b.div(b.sub(x, mu), s), 2.0)))
+
+    prof = b.add(b.add(b.mul(0.6, gauss(lat, 6.0, 8.0)), b.mul(0.5, gauss(alat, 58.0, 13.0))),
+                 b.mul(-0.5, gauss(alat, 25.0, 9.0)))
+    dd = b.add(d, b.mul(b.attr("pl_cloud_pattern"), b.mul(0.06, prof)))
+    # cover fraction -> threshold
+    fc = b.node("ShaderNodeFloatCurve")
+    b.feed(fc.inputs["Value"], b.clamp(b.attr("pl_cloud_cover"), 0.0, 1.0))
+    cm = fc.mapping
+    cm.clip_min_y, cm.clip_max_y = 0.0, 1.0
+    cv = cm.curves[0]
+    pts = CLOUD_COVER_TABLE or [(0.0, 0.80), (0.5, 0.50), (1.0, 0.20)]
+    while len(cv.points) > 2:
+        cv.points.remove(cv.points[-1])
+    cv.points[0].location = pts[0]
+    cv.points[1].location = pts[-1]
+    for p in pts[1:-1]:
+        cv.points.new(*p)
+    cm.update()
+    soft = b.attr("pl_cloud_softness")
+    thr = b.sub(fc.outputs["Value"], b.mul(CLOUD_THR_SHIFT, soft))
+    core = _smooth(b, dd, thr, b.add(thr, b.mul(3.0, soft)))
+    thick = _smooth(b, dd, thr, b.add(thr, b.mul(6.0, soft)))
+    # thin parts break into wisps and small cells; thick parts stay solid
+    fine = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    b.feed(fine.inputs["Vector"], b.vmath("ADD", nw, b.vmath("SCALE", wv, scale=0.6)))
+    b.feed(fine.inputs["W"], b.add(W, 9.4))
+    b.feed(fine.inputs["Scale"], b.mul(b.attr("pl_cloud_scale"), 30.0))
+    fine.inputs["Detail"].default_value = 6.0
+    fine.inputs["Roughness"].default_value = 0.7
+    brk = b.clamp(b.add(b.mul(b.sub(fine.outputs["Fac"], 0.5), b.mul(4.0, b.attr("pl_cloud_wisp"))),
+                        b.mul(core, 2.2)), 0.0, 1.0)
+    alpha = b.mul(b.mul(core, brk), b.add(0.55, b.mul(0.45, thick)))
+    # cirrus: thin streaks stretched east-west
+    ci = b.node("ShaderNodeTexNoise", noise_dimensions="4D")
+    nw2 = b.vmath("ADD", nr, b.vmath("SCALE", wv, scale=1.4))
+    b.feed(ci.inputs["Vector"], b.vmath("MULTIPLY", nw2, (4.0, 4.0, 9.0)))
+    b.feed(ci.inputs["W"], b.add(W, 3.7))
+    ci.inputs["Scale"].default_value = 1.0
+    ci.inputs["Detail"].default_value = 6.0
+    ci.inputs["Roughness"].default_value = 0.55
+    cthr = b.sub(thr, 0.0)
+    near = _smooth(b, big.outputs["Fac"], 0.5, 0.62)          # cirrus near weather systems
+    calpha = b.mul(b.mul(_smooth(b, ci.outputs["Fac"], b.add(cthr, 0.04), b.add(cthr, 0.16)), near),
+                   b.mul(0.22, b.attr("pl_cirrus")))
+    alpha = b.sub(1.0, b.mul(b.sub(1.0, alpha), b.sub(1.0, calpha)))
+    alpha = b.mul(b.mul(alpha, b.attr("pl_cloud_opacity")), b.attr("pl_clouds"))
+    # look: bright white tops with a little relief and light through thin parts
+    bump = b.node("ShaderNodeBump")
+    b.feed(bump.inputs["Height"], thick)
+    bump.inputs["Strength"].default_value = 0.25
+    bump.inputs["Distance"].default_value = 0.004
+    alb = b.attr("pl_cloud_albedo")
+    diff = b.node("ShaderNodeBsdfDiffuse")
+    b.feed(diff.inputs["Color"], b.comb(alb, alb, alb))
+    b.feed(diff.inputs["Normal"], bump.outputs["Normal"])
+    trl = b.node("ShaderNodeBsdfTranslucent")
+    b.feed(trl.inputs["Color"], b.comb(alb, alb, alb))
+    body = b.node("ShaderNodeMixShader")
+    body.inputs[0].default_value = 0.2
+    b.feed(body.inputs[1], diff.outputs[0])
+    b.feed(body.inputs[2], trl.outputs[0])
+    lp = b.node("ShaderNodeLightPath")
+    # shadows on the ground can be lighter than the cloud itself
+    fac = b.mul(alpha, b.add(1.0, b.mul(lp.outputs["Is Shadow Ray"], b.sub(b.attr("pl_cloud_shadow"), 1.0))))
+    clear = b.node("ShaderNodeBsdfTransparent")
+    mix = b.node("ShaderNodeMixShader")
+    b.feed(mix.inputs[0], fac)
+    b.feed(mix.inputs[1], clear.outputs[0])
+    b.feed(mix.inputs[2], body.outputs[0])
+    out = b.node("ShaderNodeOutputMaterial")
+    b.feed(out.inputs["Surface"], mix.outputs[0])
+    # height: pl_cloud_height_km (true km) above the regional mean ground,
+    # which is raised by the vertical exaggeration like the relief, so the
+    # layer drapes over high country instead of being cut by it, and sits
+    # only a few km above the sea at the limb, as in photographs from orbit
+    eg = "PL Elevation Smooth" if "PL Elevation Smooth" in bpy.data.node_groups else "PL Elevation"
+    el = b.node("ShaderNodeGroup", label="regional ground height")
+    el.node_tree = bpy.data.node_groups[eg]
+    b.feed(el.inputs["Direction"], P)
+    b.feed(el.inputs["Band"], b.attr("pl_seam_band_texels"))
+    loc = b.node("ShaderNodeGroup", label="local ground height")
+    loc.node_tree = bpy.data.node_groups["PL Elevation"]
+    b.feed(loc.inputs["Direction"], P)
+    b.feed(loc.inputs["Band"], b.attr("pl_seam_band_texels"))
+    # never below the local peaks, so exaggerated islands and ridges don't
+    # poke through the layer
+    ground_m = b.mx(b.mx(el.outputs["Value"], loc.outputs["Value"]), b.sub(b.attr("pl_sea_level_m"), b.attr("pl_gia_uniform_m")))
+    ground_m = b.add(ground_m, b.attr("pl_gia_uniform_m"))
+    alt_m = b.add(b.mul(ground_m, b.attr("pl_vertical_exaggeration")), b.mul(b.attr("pl_cloud_height_km"), 1000.0))
+    r_t = b.mul(R_BU, b.add(1.0, b.div(alt_m, R_EARTH_M)))
+    vd = b.node("ShaderNodeVectorDisplacement", space="OBJECT")
+    b.feed(vd.inputs["Vector"], b.vmath("SUBTRACT", b.vmath("SCALE", n, scale=r_t), P))
+    vd.inputs["Midlevel"].default_value = 0.0
+    vd.inputs["Scale"].default_value = 1.0      # Blender's default is 0.01
+    b.feed(out.inputs["Displacement"], vd.outputs["Displacement"])
+    mat.displacement_method = "DISPLACEMENT"
+    # AOV with the raw field, used to calibrate CLOUD_COVER_TABLE
+    aov = b.node("ShaderNodeOutputAOV")
+    aov.aov_name = "pl_cloud_field"
+    b.feed(aov.inputs["Value"], dd)
+    return mat
+
+
+def load_stars(tiles_dir):
+    p = os.path.join(tiles_dir, "stars.exr")
+    if not os.path.exists(p):
+        return None, None
+    img = bpy.data.images.load(p, check_existing=True)
+    img.name = "PL_stars"
+    img.colorspace_settings.name = "Linear Rec.709"
+    meta = {}
+    mp = os.path.join(tiles_dir, "stars.json")
+    if os.path.exists(mp):
+        meta = json.load(open(mp))
+    return img, meta
+
+
+def star_rotation_deg(sun_lat, sun_lon, obliquity=23.44):
+    """
+    Sidereal angle that puts the sun (given by its sub-solar point) at its
+    right place among the stars: the sun's declination is its sub-solar
+    latitude, its ecliptic longitude follows from that (northern-spring side),
+    and the Earth-fixed longitude it sits over fixes the Earth's rotation.
+    """
+    e = math.radians(obliquity)
+    s = max(-1.0, min(1.0, math.sin(math.radians(sun_lat)) / math.sin(e)))
+    lam = math.asin(s)
+    ra = math.atan2(math.cos(e) * math.sin(lam), math.cos(lam))
+    return (math.degrees(ra) - sun_lon) % 360.0
+
+
+def setup_world(scene, stars_img):
     world = scene.world or bpy.data.worlds.new("PL_World")
     scene.world = world
     world.use_nodes = True
+    nt = world.node_tree
+    nt.nodes.clear()
+    b = NB(nt)
     # Space looks black to the camera, but the ground also gets soft blue
     # skylight (about 14% of the sun), so shadowed slopes are dark, not
     # solid black specks.
-    nt = world.node_tree
-    nt.nodes.clear()
-    space = nt.nodes.new("ShaderNodeBackground")
-    space.inputs["Color"].default_value = (0.002, 0.003, 0.006, 1)
-    sky = nt.nodes.new("ShaderNodeBackground")
-    sky.inputs["Color"].default_value = (0.45, 0.6, 0.85, 1)
-    sky.inputs["Strength"].default_value = 0.45
-    lp = nt.nodes.new("ShaderNodeLightPath")
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    nt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])
-    nt.links.new(sky.outputs["Background"], mix.inputs[1])
-    nt.links.new(space.outputs["Background"], mix.inputs[2])
-    wo = nt.nodes.new("ShaderNodeOutputWorld")
-    nt.links.new(mix.outputs["Shader"], wo.inputs["Surface"])
+    # Skylight.  With pl_sky_day_only = 1 (default) it comes from PL_Skylight,
+    # a hemisphere-wide lamp centred on the sun: a sunlit horizontal surface
+    # gets the same light as from the old uniform sky (about 14% of the sun),
+    # but the planet itself shadows it, so the night side is dark.  Mirror
+    # rays (water) still see a blue sky on the sunlit side.  With 0, the old
+    # uniform sky lights everything, including the night side.
+    v = b.vmath("NORMALIZE", b.vmath("SCALE", b.node("ShaderNodeNewGeometry").outputs["Incoming"], scale=-1.0))
+    S = sun_dir_socket(b)
+    lpk = b.node("ShaderNodeLightPath")
+    day_only = b.attr("pl_sky_day_only")
+    dayw = _smooth(b, b.vmath("DOT_PRODUCT", v, S), -0.1, 0.2)
+    w_gloss = b.add(b.sub(1.0, day_only), b.mul(day_only, dayw))
+    w = b.add(b.mul(lpk.outputs["Is Glossy Ray"], w_gloss),
+              b.mul(b.sub(1.0, lpk.outputs["Is Glossy Ray"]), b.sub(1.0, day_only)))
+    sky = b.node("ShaderNodeBackground")
+    sky.inputs["Color"].default_value = SKY_RGB + (1.0,)
+    b.feed(sky.inputs["Strength"], b.mul(SKY_STRENGTH, w))
+    col = b.comb(0.0, 0.0, 0.0)            # space is black
+    if stars_img is not None:
+        # Earth-fixed direction -> J2000 equatorial: turn by the sidereal angle,
+        # and (optional) undo precession of the axis about the ecliptic pole
+        def rot(vec, axis, ang):
+            r = b.node("ShaderNodeVectorRotate", rotation_type=axis)
+            b.feed(r.inputs["Vector"], vec)
+            b.feed(r.inputs["Angle"], ang)
+            return r.outputs["Vector"]
+        deg = math.pi / 180.0
+        eps = b.mul(b.attr("pl_obliquity_deg"), deg)
+        q = rot(v, "Z_AXIS", b.mul(b.attr("pl_star_rotation_deg"), deg))
+        q = rot(q, "X_AXIS", b.mul(eps, -1.0))
+        q = rot(q, "Z_AXIS", b.mul(b.mul(b.attr("pl_time_ka"), b.attr("pl_star_precession")),
+                                   13.97 * deg))     # 50.29"/yr general precession
+        q = rot(q, "X_AXIS", eps)
+        x, y, z = b.sep(q)
+        u = b.math("FRACT", b.div(b.math("ARCTAN2", y, x), 2 * math.pi))
+        w = b.add(0.5, b.div(b.math("ARCSINE", b.clamp(z, -1.0, 1.0)), math.pi))
+        tex = b.node("ShaderNodeTexImage", interpolation="Cubic", extension="REPEAT")
+        tex.image = stars_img
+        b.feed(tex.inputs["Vector"], b.comb(u, w, 0.0))
+        starc = b.vmath("SCALE", tex.outputs["Color"],
+                        scale=b.mul(b.attr("pl_star_brightness"), b.attr("pl_stars")))
+        col = b.vmath("ADD", col, starc)
+    # the sun's disk (the sun lamp itself is invisible to the camera), with
+    # limb darkening; radiance chosen so its irradiance matches the lamp (pi)
+    ang = b.div(b.vmath("DISTANCE", v, S), SUN_RADIUS_RAD)
+    disk = b.sub(1.0, _smooth(b, ang, 0.97, 1.03))
+    mu = b.math("SQRT", b.mx(b.sub(1.0, b.mul(ang, ang)), 0.0))
+    limb = b.sub(1.0, b.mul(0.6, b.sub(1.0, mu)))
+    L_sun = 1.0 / (SUN_RADIUS_RAD ** 2) / 0.8         # /0.8: mean of the limb darkening
+    sun_rad = b.mul(b.mul(disk, limb), b.mul(L_sun, b.attr("pl_sun_disk")))
+    col = b.vmath("ADD", col, b.vmath("SCALE", (1.0, 0.98, 0.95), scale=sun_rad))
+    space = b.node("ShaderNodeBackground")
+    b.feed(space.inputs["Color"], col)
+    space.inputs["Strength"].default_value = 1.0
+    lp = b.node("ShaderNodeLightPath")
+    mix = b.node("ShaderNodeMixShader")
+    b.feed(mix.inputs["Fac"], lp.outputs["Is Camera Ray"])
+    b.feed(mix.inputs[1], sky.outputs["Background"])
+    b.feed(mix.inputs[2], space.outputs["Background"])
+    wo = b.node("ShaderNodeOutputWorld")
+    b.feed(wo.inputs["Surface"], mix.outputs["Shader"])
+
+
+def _drive(owner, path, scene, prop, index=-1):
+    fc = owner.driver_add(path, index) if index >= 0 else owner.driver_add(path)
+    drv = fc.driver
+    drv.type = "AVERAGE"
+    var = drv.variables.new()
+    var.type = "SINGLE_PROP"
+    var.targets[0].id_type = "SCENE"
+    var.targets[0].id = scene
+    var.targets[0].data_path = f'["{prop}"]'
+
+
+def add_skylight_lamp(scene, sun):
+    """Hemisphere skylight that follows the sun and is shadowed by the planet."""
+    lamp = bpy.data.objects.get("PL_Skylight")
+    if lamp is None:
+        lamp = bpy.data.objects.new("PL_Skylight", bpy.data.lights.new("PL_Skylight", "SUN"))
+        scene.collection.objects.link(lamp)
+    lamp.data.color = SKY_RGB
+    # 100 deg wide: shaded slopes on the day side still get blue fill, but
+    # beyond about 50 deg past the terminator nothing of it is above the horizon
+    lamp.data.angle = math.radians(100.0)
+    lamp.data.use_shadow = True
+    for c in list(lamp.constraints):
+        lamp.constraints.remove(c)
+    cr = lamp.constraints.new("COPY_ROTATION")
+    cr.target = sun
+    lamp.location = sun.location
+    # irradiance pi x 0.45 = the uniform sky's on a level surface; no glossy
+    # contribution (the world gives water its sky reflection)
+    lamp.data.energy = math.pi * SKY_STRENGTH
+    lamp.data.specular_factor = 0.0
+    try:
+        lamp.data.driver_remove("energy")
+    except TypeError:
+        pass
+    fc = lamp.data.driver_add("energy")
+    drv = fc.driver
+    drv.type = "SCRIPTED"
+    var = drv.variables.new()
+    var.name = "d"
+    var.type = "SINGLE_PROP"
+    var.targets[0].id_type = "SCENE"
+    var.targets[0].id = scene
+    var.targets[0].data_path = '["pl_sky_day_only"]'
+    drv.expression = f"{math.pi * SKY_STRENGTH:.6f} * d"     # a simple expression: runs without Python
+    return lamp
+
+
+def drive_sun_direction(scene, sun):
+    """pl_sun_x/y/z follow the sun lamp (plain transform drivers, no Python)."""
+    for axis, nm in zip("XYZ", ("pl_sun_x", "pl_sun_y", "pl_sun_z")):
+        try:
+            scene.driver_remove(f'["{nm}"]')
+        except TypeError:
+            pass
+        fc = scene.driver_add(f'["{nm}"]')
+        drv = fc.driver
+        drv.type = "AVERAGE"
+        var = drv.variables.new()
+        var.type = "TRANSFORMS"
+        var.targets[0].id = sun
+        var.targets[0].transform_type = f"LOC_{axis}"
+        var.targets[0].transform_space = "WORLD_SPACE"
+
+
+def setup_lens_effects(scene):
+    """
+    Compositor: a bloom around very bright things only (the sun, its glint on
+    water, bright stars), whose colour fringes slightly like a real lens.  The
+    threshold sits above the on-screen label and the brightest ground, so they
+    stay crisp.
+    """
+    name = "PL Lens Effects"
+    if name in bpy.data.node_groups:
+        bpy.data.node_groups.remove(bpy.data.node_groups[name])
+    ng = bpy.data.node_groups.new(name, "CompositorNodeTree")
+    ng.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    N = ng.nodes.new
+    rl = N("CompositorNodeRLayers")
+    rl.scene = scene
+    gl = N("CompositorNodeGlare")
+    gl.inputs["Type"].default_value = "Fog Glow"
+    gl.inputs["Quality"].default_value = "High"
+    # cap what feeds the glow, so the sun (tens of thousands of times brighter
+    # than the ground) gives a lens-sized halo, not a veil over the frame
+    gl.inputs["Clamp"].default_value = True
+    ng.links.new(rl.outputs["Image"], gl.inputs["Image"])
+    ld = N("CompositorNodeLensdist")
+    ng.links.new(gl.outputs["Glare"], ld.inputs["Image"])
+    add = N("ShaderNodeMix")
+    add.data_type = "RGBA"
+    add.blend_type = "ADD"
+    add.inputs["Factor"].default_value = 1.0
+    ng.links.new(rl.outputs["Image"], add.inputs[6])
+    ng.links.new(ld.outputs["Image"], add.inputs[7])
+    go = N("NodeGroupOutput")
+    ng.links.new(add.outputs[2], go.inputs[0])
+    for sock, prop in ((gl.inputs["Threshold"], "pl_glow_threshold"),
+                       (gl.inputs["Strength"], "pl_glow_strength"),
+                       (gl.inputs["Size"], "pl_glow_size"),
+                       (gl.inputs["Maximum"], "pl_glow_max"),
+                       (ld.inputs["Dispersion"], "pl_glow_dispersion")):
+        _drive(sock, "default_value", scene, prop)
+    scene.compositing_node_group = ng
+    scene.render.use_compositing = True
+    scene.render.compositor_precision = "FULL"      # the sun's disk is far above half-float range
+    if scene.cycles.device == "CPU":
+        scene.render.compositor_device = "CPU"
+    return ng
+
+
+def add_sky_shells(scene, ve, subdiv, cloud_km=None, dicing_px=1.0):
+    """
+    Cloud shell draped over the exaggerated relief, atmosphere shell above
+    everything (its shader treats the air analytically, so its radius only
+    has to clear the highest relief and clouds).
+    """
+    scene["pl_cloud_height_km"] = 6.0 if cloud_km is None else float(cloud_km)
+    top_km = max(11.5 * max(ve, 1.0) + scene["pl_cloud_height_km"] + 40.0, 150.0)
+    made = {}
+    for nm in ("PL_Clouds", "PL_Atmosphere"):
+        old = bpy.data.objects.get(nm)
+        if old:
+            bpy.data.objects.remove(old)
+    cl = make_cube_sphere("PL_Clouds", subdiv, R_BU)
+    cmat = build_cloud_material()
+    cl.data.materials.append(cmat)
+    sag = R_BU * (1 - math.cos(math.pi / 4 / subdiv))
+    cmat.max_vertex_displacement = sag + (11500.0 * max(ve, 1.0) + 1000.0 * scene["pl_cloud_height_km"]) / 1.0e6
+    mod = cl.modifiers.new("PL_Adaptive", "SUBSURF")
+    mod.subdivision_type = "SIMPLE"
+    mod.levels = mod.render_levels = 1
+    mod.use_adaptive_subdivision = True
+    mod.adaptive_space = "PIXEL"
+    mod.adaptive_pixel_size = max(2.0, dicing_px)     # fine enough to follow the peaks it rises over
+    made["PL_Clouds"] = cl
+    at = make_cube_sphere("PL_Atmosphere", subdiv, R_BU + top_km / 1000.0)
+    at.data.materials.append(build_atmosphere_material())
+    for attr in ("visible_shadow", "visible_diffuse", "visible_glossy",
+                 "visible_transmission", "visible_volume_scatter"):
+        setattr(at, attr, False)
+    made["PL_Atmosphere"] = at
+    scene["pl_atmo_top_km"] = top_km
+    return made
 
 
 def configure_render(scene, device, samples, res, dicing_px, use_cache):
@@ -1674,6 +2269,8 @@ def configure_render(scene, device, samples, res, dicing_px, use_cache):
     # Standard (sRGB) like satellite true-colour products, so the calibrated
     # albedos show as their measured colours
     scene.view_settings.view_transform = "Standard"
+    # camera rays cross the atmosphere, cloud and sea shells twice at the limb
+    cy.transparent_max_bounces = max(cy.transparent_max_bounces, 16)
     if device != "CPU":
         prefs = bpy.context.preferences.addons["cycles"].preferences
         prefs.compute_device_type = device
@@ -1683,7 +2280,7 @@ def configure_render(scene, device, samples, res, dicing_px, use_cache):
         cy.device = "GPU"
     else:
         cy.device = "CPU"
-    for nm in ("pl_height_above_sea_m", "pl_land", "pl_elevation_m"):
+    for nm in ("pl_height_above_sea_m", "pl_land", "pl_elevation_m", "pl_cloud_field"):
         vl = scene.view_layers[0]
         if nm not in vl.aovs:
             a = vl.aovs.add()
@@ -1850,6 +2447,9 @@ def main(argv):
     ap.add_argument("--look", type=float, nargs=2, default=(-12.0, 130.0), metavar=("LAT", "LON"))
     ap.add_argument("--alt-km", type=float, default=14000.0)
     ap.add_argument("--lens", type=float, default=50.0)
+    ap.add_argument("--tilt", type=float, default=0.0,
+                    help="tilt the camera this many degrees from straight down towards --heading, to see the horizon")
+    ap.add_argument("--heading", type=float, default=90.0, help="compass direction of the tilt (90 = east)")
     ap.add_argument("--sun", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
                     help="sub-solar point; default ~10 deg north-west of --look, so the view is lit "
                          "nearly overhead like a satellite mosaic")
@@ -1867,6 +2467,12 @@ def main(argv):
     ap.add_argument("--water-opacity", type=float, default=None)
     ap.add_argument("--river-width-scale", type=float, default=None,
                     help="rivers drawn this many times their true width (default 20, whole-globe; 1 for regional)")
+    ap.add_argument("--no-atmosphere", action="store_true", help="no atmosphere shell")
+    ap.add_argument("--no-clouds", action="store_true", help="no cloud shell")
+    ap.add_argument("--no-lens-effects", action="store_true", help="no glow / colour fringing in the compositor")
+    ap.add_argument("--cloud-cover", type=float, default=None, help="fraction of the globe under cloud (default 0.10)")
+    ap.add_argument("--cloud-km", type=float, default=None,
+                    help="cloud layer height above the regional ground, true km (default 6)")
     ap.add_argument("--fresh", action="store_true", help="start from an empty scene")
     ap.add_argument("--out", default=None, help="save .blend here")
     ap.add_argument("--render", default=None, help="render the current frame to this image")
@@ -1997,8 +2603,39 @@ def main(argv):
         scene["pl_flat_sea"] = 1.0
 
     sun = a.sun or (min(a.look[0] + 6.0, 80.0), a.look[1] - 8.0)
-    setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, sun[0], sun[1], a.lens)
+    cam, sun_ob = setup_camera_light(scene, a.look[0], a.look[1], a.alt_km, sun[0], sun[1], a.lens)
+    if a.tilt:
+        tilt_camera(cam, a.tilt, a.heading)
+    drive_sun_direction(scene, sun_ob)
+    add_skylight_lamp(scene, sun_ob)
+    stars_img, stars_meta = load_stars(tiles)
+    if stars_img is not None:
+        print("using star map", stars_meta.get("source", "stars.exr"))
+    else:
+        print("no stars.exr in the tiles folder: plain black sky (see build_star_map.py)")
+    scene["pl_star_rotation_deg"] = star_rotation_deg(sun[0], sun[1])
+    setup_world(scene, stars_img)
+    for nm in ("PL_Clouds", "PL_Atmosphere"):
+        ob = bpy.data.objects.get(nm)
+        if ob:
+            bpy.data.objects.remove(ob)
+    shells = add_sky_shells(scene, a.ve, a.subdiv, a.cloud_km, a.dicing_px)
+    if a.no_clouds:
+        bpy.data.objects.remove(shells["PL_Clouds"])
+        scene["pl_clouds"] = 0.0
+    if a.no_atmosphere:
+        bpy.data.objects.remove(shells["PL_Atmosphere"])
+        scene["pl_atmosphere"] = 0.0
+    if a.cloud_cover is not None:
+        scene["pl_cloud_cover"] = a.cloud_cover
+    if a.alt_km < scene["pl_atmo_top_km"] + 20.0:
+        print(f"note: the camera ({a.alt_km:.0f} km) is inside the sky shells "
+              f"(top {scene['pl_atmo_top_km']:.0f} km); use --no-atmosphere --no-clouds for low views")
     configure_render(scene, a.device, a.samples, a.res, a.dicing_px, a.texture_cache)
+    if not a.no_lens_effects:
+        setup_lens_effects(scene)
+    else:
+        scene.compositing_node_group = None
     if not a.no_label:
         add_time_label(scene, scene.camera, a.res)
     if a.seam_band is not None:

@@ -23,7 +23,8 @@ Rule
 Writes ground_colour.exr (linear RGB, equirectangular, 1 px pad, top row
 at 90 N, wrap in longitude) and ground_colour.json.  Needs numpy, scipy,
 h5py, OpenEXR and either tifffile or Pillow (pip install tifffile).
-About 1 to 2 minutes, a few GB of RAM.
+About 1 to 2 minutes and a few GB of RAM from the 5400 px Blue Marble;
+about 10 minutes and ~40 GB from the 21600 px one (for regional views).
 """
 from __future__ import annotations
 
@@ -99,13 +100,14 @@ def main(argv=None):
     ap.add_argument("out_dir")
     ap.add_argument("--max-cover", type=float, default=0.55,
                     help="use pixels where today's modelled vegetation cover is below this")
-    ap.add_argument("--width", type=int, default=5400, help="output width (height is half)")
+    ap.add_argument("--width", type=int, default=0,
+                    help="output width (height is half); default: the Blue Marble's own width")
     a = ap.parse_args(argv)
     t0 = time.time()
 
     rgb = read_rgb(a.bluemarble)
     H0, W0 = rgb.shape[:2]
-    W = a.width
+    W = a.width or W0
     H = W // 2
     if (H0, W0) != (H, W):
         rgb = np.stack([ndimage.zoom(rgb[..., i], (H / H0, W / W0), order=1)[:H, :W] for i in range(3)], -1)
@@ -129,20 +131,35 @@ def main(argv=None):
     ground = np.clip(ground, 0.01, 0.9)
     print(f"bare-ground samples: {use.mean() * 100:.1f}% of pixels")
 
-    # normalised Gaussian fill, finest scale with enough support
-    px_deg = W / 360.0
+    # normalised Gaussian fill, finest scale with enough support.  The fill
+    # is smooth (finest scale 0.5 deg), so it is worked out on a grid of at
+    # most 5400 x 2700 and scaled up: same result, and fast for the
+    # 21600 x 10800 Blue Marble too.
+    f = max(1, W // 5400)
+    Hc, Wc = H // f, W // f
+    w_full = use.astype(np.float32)
+    w = w_full[:Hc * f, :Wc * f].reshape(Hc, f, Wc, f).mean((1, 3))
+    gw = (ground * w_full[..., None])[:Hc * f, :Wc * f].reshape(Hc, f, Wc, f, 3).mean((1, 3))
+    px_deg = Wc / 360.0
     # coarse to fine: each finer scale is blended in by how well it is
     # supported, so there are no rings where one scale hands over to the next
-    w = use.astype(np.float32)
-    out = np.broadcast_to((ground * w[..., None]).sum((0, 1)) / max(w.sum(), 1), ground.shape).copy()
+    out = np.broadcast_to(gw.sum((0, 1)) / max(w.sum(), 1e-6), (Hc, Wc, 3)).copy()
     for sig_deg in (30.0, 12.0, 4.0, 1.5, 0.5):
         s = sig_deg * px_deg
         wb = wrap_blur(w, s)
         conf = np.clip(wb / 0.15, 0.0, 1.0)[..., None]
-        est = np.stack([wrap_blur(ground[..., i] * w, s) for i in range(3)], -1) / np.maximum(wb, 1e-6)[..., None]
+        est = np.stack([wrap_blur(gw[..., i], s) for i in range(3)], -1) / np.maximum(wb, 1e-6)[..., None]
         out = out * (1.0 - conf) + est * conf
         print(f"  fill scale {sig_deg:>4} deg: {(conf[..., 0] > 0.99).mean() * 100:.0f}% fully supported")
+    if f > 1:
+        out = np.stack([ndimage.zoom(out[..., i], (H / Hc, W / Wc), order=1, mode="grid-wrap", grid_mode=True)[:H, :W]
+                        for i in range(3)], -1)
     out = np.where(use[..., None], ground, out)     # native detail on bare ground
+    # alpha: where the colour is Blue Marble's own (bare ground today, so it
+    # already carries real fine detail) = 1, filled = 0, softened over ~5 km.
+    # The shader adds the invented fine texture only where this is low.
+    native = np.clip(ndimage.gaussian_filter(w_full, 0.05 * W / 360.0, mode=("reflect", "wrap")), 0.0, 1.0)
+    out = np.concatenate([out, native[..., None]], -1)
 
     # 1 px pad: wrap in longitude, clamp at the poles
     pad = np.concatenate([out[:, -1:], out, out[:, :1]], 1)
@@ -151,7 +168,7 @@ def main(argv=None):
     os.makedirs(a.out_dir, exist_ok=True)
     import OpenEXR
     hdr = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
-    chans = {"RGB": np.ascontiguousarray(pad[..., :3]).astype(np.float16)}
+    chans = {"RGBA": np.ascontiguousarray(pad).astype(np.float16)}
     with OpenEXR.File(hdr, chans) as f:
         f.write(os.path.join(a.out_dir, "ground_colour.exr"))
     meta = {"source": "NASA Blue Marble Next Generation (Stockli et al. 2005), "
@@ -159,6 +176,7 @@ def main(argv=None):
             "rule": f"bare where Beyer 0 ka cover < {a.max_cover}; vegetation share removed; "
                     "Gaussian fill under vegetation and offshore; fixed through time",
             "width": W, "height": H, "pad": 1, "lon0": -180.0, "lat_top": 90.0,
+            "alpha": "native",
             "created": time.strftime("%Y-%m-%d %H:%M:%S")}
     with open(os.path.join(a.out_dir, "ground_colour.json"), "w") as f:
         json.dump(meta, f, indent=1)

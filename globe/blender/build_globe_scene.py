@@ -504,8 +504,16 @@ def load_udim(tiles_dir, stem):
     if missing:
         raise SystemExit(f"{stem}: missing tiles {missing}")
     name = f"PL_{stem}"
+    udim_path = os.path.join(tiles_dir, f"{stem}.<UDIM>.exr")
     if name in bpy.data.images:
-        bpy.data.images.remove(bpy.data.images[name])
+        old = bpy.data.images[name]
+        same = (os.path.normcase(os.path.abspath(bpy.path.abspath(old.filepath)))
+                == os.path.normcase(os.path.abspath(udim_path)))
+        if same and old.source == "TILED":
+            # already loaded in this build (e.g. --proxy L2 after the smooth
+            # L2 layer): removing it would leave the first user's nodes empty
+            return old, meta
+        bpy.data.images.remove(old)
     img = bpy.data.images.load(path, check_existing=False)
     img.name = name
     img.source = "TILED"
@@ -770,6 +778,36 @@ def load_rivers(tiles_dir, level):
     return texel
 
 
+def river_floodplain(b, P, band):
+    """0..1 alluvial corridor along the modelled rivers (wider than the
+    channel): floodplain width ~ 120 sqrt(Q) m, 1.5-40 km, with a soft noisy
+    edge.  Used only for the invented shelf texture, so the exposed seafloor
+    is organised by its valleys.  None without the river layers."""
+    if "PL River SD" not in bpy.data.node_groups:
+        return None
+
+    def look(name):
+        n = b.node("ShaderNodeGroup", label=name)
+        n.node_tree = bpy.data.node_groups[name]
+        b.feed(n.inputs["Direction"], P)
+        b.feed(n.inputs["Band"], band)
+        return n.outputs["Value"]
+
+    ud, lq = look("PL River UD"), look("PL River LQ")
+    q = b.math("POWER", 10.0, lq)
+    # wider for whole-globe views, like the channels (pl_river_width_scale)
+    fp = b.mul(b.clamp(b.mul(b.math("SQRT", q), 120.0), 1500.0, 40000.0),
+               b.math("SQRT", b.mx(b.attr("pl_river_width_scale"), 1.0)))
+    nz = b.node("ShaderNodeTexNoise", noise_dimensions="3D")
+    b.feed(nz.inputs["Vector"], P)
+    nz.inputs["Scale"].default_value = 600.0
+    nz.inputs["Detail"].default_value = 5.0
+    x = b.div(b.abs(ud), b.mul(fp, b.add(0.7, b.mul(nz.outputs["Fac"], 0.6))))
+    f = b.math("EXPONENT", b.mul(b.mul(x, x), -1.0))
+    minq = b.mx(b.attr("pl_river_min_q_m3s"), 0.001)
+    return b.mul(f, b.maprange(q, b.mul(minq, 0.3), minq, 0.0, 1.0, smooth=True))
+
+
 def river_factor(b, P, band, elev_value, texel_m):
     """
     (amount, depth) of palaeorivers at P.  One rule everywhere: the network
@@ -863,6 +901,9 @@ def load_climate(tiles_dir):
     return meta, imgs
 
 
+GROUND_ALPHA_NATIVE = [False]   # set when ground_colour.exr carries the native mask
+
+
 def load_ground_colour(tiles_dir):
     """Bare-ground colour from build_ground_colour.py, or None."""
     mp = os.path.join(tiles_dir, "ground_colour.json")
@@ -872,7 +913,10 @@ def load_ground_colour(tiles_dir):
     img = bpy.data.images.load(path, check_existing=True)
     img.name = "PL_ground_colour"
     img.colorspace_settings.name = "Non-Color"
-    return json.load(open(mp)), img
+    img.alpha_mode = "CHANNEL_PACKED"          # alpha = native Blue Marble colour (data)
+    meta = json.load(open(mp))
+    GROUND_ALPHA_NATIVE[0] = meta.get("alpha") == "native"
+    return meta, img
 
 
 def load_land_detail(tiles_dir):
@@ -1275,7 +1319,26 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             b.feed(ld.inputs["Direction"], P)
             sep = b.node("ShaderNodeSeparateColor")
             b.feed(sep.inputs[0], ld.outputs["Color"])
-            st = b.attr("pl_land_detail")
+            st_shelf = b.attr("pl_land_detail")
+            # Where the ground colour is Blue Marble's own (bare today) and
+            # that ground shows at this age, it already carries real fine
+            # detail, and adding the high-pass again doubled it into a
+            # squiggly pattern: there the texture is x0.1.  Everywhere else
+            # (dense vegetation, ground colour filled in, e.g. south-west
+            # and south-east Australia where today's land is farmland or
+            # forest) it is at full strength, like the exposed shelf.
+            bare_t = clim.outputs["Bare fraction"] if "PL_climate_D" in bpy.data.images else 1.0
+            gmeta = bpy.data.images.get("PL_ground_colour")
+            if gmeta is not None and "PL Ground Colour" in bpy.data.node_groups and GROUND_ALPHA_NATIVE[0]:
+                gcd = b.node("ShaderNodeGroup", label="Ground colour native")
+                gcd.node_tree = bpy.data.node_groups["PL Ground Colour"]
+                b.feed(gcd.inputs["Direction"], P)
+                native = b.mul(gcd.outputs["Alpha"], b.attr("pl_use_ground_colour"))
+            else:
+                native = b.attr("pl_use_ground_colour")    # older ground layer: treat bare ground as native
+            today = b.maprange(elev.outputs["Value"], -30.0, 0.0, 0.0, 1.0, smooth=True)
+            land_k = b.sub(0.8, b.mul(b.mul(native, bare_t), 0.7))   # 0.8 filled, 0.1 native bare
+            st = b.mul(st_shelf, b.sub(1.0, b.mul(today, b.sub(1.0, land_k))))
             # R: fine brightness detail.  G, B, A: broad (15-150 km) colour
             # variation borrowed for the exposed shelf, shown where the
             # ground shows between plants
@@ -1289,6 +1352,18 @@ def build_material(elev_img, elev_meta, seabed_ao=False):
             b.feed(mul.inputs[6], land_col)
             b.feed(mul.inputs[7], b.comb(fr, fg, fb))
             land_col = mul.outputs[2]
+            # the invented shelf texture follows the modelled valleys: on
+            # today's seafloor, ground near a river is darker and greener
+            # (moist alluvium, gallery vegetation), ridges between stay as is
+            fpl = river_floodplain(b, P, band)
+            if fpl is not None:
+                shelf = b.maprange(elev.outputs["Value"], 0.0, -30.0, 0.0, 1.0, smooth=True)
+                vf = b.mul(b.mul(fpl, shelf), b.mul(b.mn(st_shelf, 1.0), b.attr("pl_shelf_valleys")))
+                vmul = b.node("ShaderNodeMix", data_type="RGBA", blend_type="MULTIPLY")
+                b.feed(vmul.inputs["Factor"], vf)
+                b.feed(vmul.inputs[6], land_col)
+                b.feed(vmul.inputs[7], (0.62, 0.78, 0.55, 1.0))
+                land_col = vmul.outputs[2]
         base = b.mixc(k, coast_snow, land_col)
     # (no Land gate: a cut-off basin is land by definition, and the lake level
     # feeds back into the surface group, so it must not depend on it)
@@ -1425,14 +1500,15 @@ SCENE_PROPS = {
     "pl_landform_strength": (1.0, 0.0, 3.0, "How strongly GEBCO landforms show: greener hollows, rockier ridges"),
     "pl_show_present_lakes": (1.0, 0.0, 1.0, "Draw large present-day lakes (Caspian etc.) at today's level at every age"),
     "pl_modelled_water_depth_m": (30.0, 1.0, 500.0, "Depth over which lake water darkens (m)"),
-    "pl_land_detail": (0.0, 0.0, 2.0, "Fine land texture (Blue Marble detail; borrowed on the exposed shelf); 0 = off"),
+    "pl_shelf_valleys": (1.0, 0.0, 1.0, "With pl_land_detail on: darker, greener ground along modelled valleys on the exposed shelf"),
+    "pl_land_detail": (1.5, 0.0, 2.0, "Fine land texture (Blue Marble detail; borrowed on the exposed shelf); 0 = off"),
     "pl_use_ground_colour": (1.0, 0.0, 1.0, "Bare-ground colour from Blue Marble (1) or one colour per vegetation type (0)"),
     "pl_climate_warp_deg": (0.6, 0.0, 3.0, "Irregular edges between vegetation zones (degrees of warp; 0 = raw 0.5 degree cells)"),
     "pl_land_mottle": (0.0, 0.0, 0.5, "Soft natural mottle that breaks up the 0.5 degree climate cells"),
     # name: (default, min, max, description)
     "pl_time_ka": (0.0, 0.0, 1000.0, "Time before present (ka)"),
     "pl_sea_level_m": (0.0, -200.0, 50.0, "Sea level relative to present (m)"),
-    "pl_vertical_exaggeration": (20.0, 0.0, 200.0, "Vertical exaggeration, displacement only (x)"),
+    "pl_vertical_exaggeration": (10.0, 0.0, 200.0, "Vertical exaggeration, displacement only (x)"),
     "pl_seam_band_texels": (SEAM_DEFAULT, 0.0, 12.0, "Cube-edge cross-fade width (texels); keep <= gutter - 3"),
     "pl_gia_uniform_m": (0.0, -500.0, 500.0, "Placeholder uniform GIA offset until GIA rasters arrive (m)"),
     "pl_water_attenuation": (0.012, 0.0, 1.0, "Water colour attenuation (1/m)"),
@@ -1770,7 +1846,7 @@ def main(argv):
     ap.add_argument("--frames-per-kyr", type=int, default=1)
     ap.add_argument("--subdiv", type=int, default=48, help="base mesh quads per cube-face edge")
     ap.add_argument("--dicing-px", type=float, default=1.0)
-    ap.add_argument("--ve", type=float, default=20.0)
+    ap.add_argument("--ve", type=float, default=10.0)
     ap.add_argument("--look", type=float, nargs=2, default=(-12.0, 130.0), metavar=("LAT", "LON"))
     ap.add_argument("--alt-km", type=float, default=14000.0)
     ap.add_argument("--lens", type=float, default=50.0)
